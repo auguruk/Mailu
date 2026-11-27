@@ -952,6 +952,9 @@ class Passkey(Base):
     backed_up = db.Column(db.Boolean, nullable=True)
     last_used_at = db.Column(db.DateTime(timezone=True), nullable=True)
     name = db.Column(db.String(255), nullable=False, default='')
+    # How the session that created this credential was authenticated (see
+    # mailu.keycloak.AUTH_*). NULL for credentials created before this was recorded.
+    auth_method = db.Column(db.String(32), nullable=True, default=None)
     user = db.relationship('User', back_populates='passkeys')
 
 
@@ -1114,6 +1117,9 @@ class Token(Base):
         backref=db.backref('tokens', cascade='all, delete-orphan'))
     password = db.Column(db.String(255), nullable=False)
     ip = db.Column(CommaSeparatedList, nullable=True, default=list)
+    # How the session that created this credential was authenticated (see
+    # mailu.keycloak.AUTH_*). NULL for credentials created before this was recorded.
+    auth_method = db.Column(db.String(32), nullable=True, default=None)
 
     def check_password(self, password):
         """ verifies password against stored hash
@@ -1127,6 +1133,12 @@ class Token(Base):
                 return True
             return False
         return passlib.hash.pbkdf2_sha256.verify(password, self.password)
+
+    @property
+    def blocked_by_mfa(self):
+        """True while the mailbox requires 2FA and this token was created without it."""
+        from mailu import keycloak
+        return not keycloak.credential_allowed(self.user, self.auth_method)
 
     def set_password(self, password):
         """ sets password using pbkdf2_sha256 (1 round) """
@@ -1150,6 +1162,9 @@ class OAuth2AuthorizationCode(Base):
     scope = db.Column(db.String(255), nullable=False)
     code_challenge = db.Column(db.String(128), nullable=False)
     expires_at = db.Column(db.Integer, nullable=False, index=True)
+    # How the session that created this credential was authenticated (see
+    # mailu.keycloak.AUTH_*). NULL for credentials created before this was recorded.
+    auth_method = db.Column(db.String(32), nullable=True, default=None)
 
 
 class OAuth2Grant(Base):
@@ -1171,6 +1186,9 @@ class OAuth2Grant(Base):
     refresh_expires_at = db.Column(db.Integer, nullable=True, index=True)
     client_name = db.Column(db.String(120), nullable=False, default='Mail app')
     last_refresh_at = db.Column(db.Integer, nullable=True)
+    # How the session that created this credential was authenticated (see
+    # mailu.keycloak.AUTH_*). NULL for credentials created before this was recorded.
+    auth_method = db.Column(db.String(32), nullable=True, default=None)
 
     @property
     def access_expiration(self):

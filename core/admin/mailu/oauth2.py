@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from wtforms import HiddenField, SelectMultipleField, SubmitField
 from wtforms.widgets import CheckboxInput
 
-from mailu import models, signin
+from mailu import models, signin, keycloak
 
 
 CLIENT_ID = 'mailu'
@@ -366,6 +366,7 @@ def authorize():
             scope=request_data['scope'],
             code_challenge=request_data['code_challenge'],
             expires_at=int(time.time()) + AUTHORIZATION_CODE_TTL,
+            auth_method=keycloak.current_auth_method(),
         ))
         models.db.session.commit()
         pending.pop(request_id, None)
@@ -386,7 +387,7 @@ def authorize():
     )
 
 
-def _issue_tokens(user_email, client_id, scope, grant=None):
+def _issue_tokens(user_email, client_id, scope, grant=None, auth_method=None):
     now = int(time.time())
     has_offline_access = 'offline_access' in scope.split()
     is_refresh = grant is not None
@@ -398,6 +399,7 @@ def _issue_tokens(user_email, client_id, scope, grant=None):
             scope=scope,
             client_name=_client_name(),
             access_expires_at=now + app.config['OAUTH2_ACCESS_TOKEN_TTL'],
+            auth_method=auth_method,
         )
         models.db.session.add(grant)
         models.db.session.flush()
@@ -524,9 +526,18 @@ def token():
             models.db.session.delete(record)
             models.db.session.commit()
             return _oauth_error('invalid_grant')
+        if not keycloak.credential_allowed(user, record.auth_method):
+            models.db.session.delete(record)
+            models.db.session.commit()
+            app.logger.info(
+                'OAuth authorization code refused for %s: mailbox requires 2FA and the '
+                'consent was given in a session without it (auth_method=%s)',
+                user.email, record.auth_method,
+            )
+            return _oauth_error('invalid_grant')
         models.db.session.delete(record)
         try:
-            response = _issue_tokens(user.email, CLIENT_ID, record.scope)
+            response = _issue_tokens(user.email, CLIENT_ID, record.scope, auth_method=record.auth_method)
         except Exception:
             models.db.session.rollback()
             raise
@@ -621,6 +632,15 @@ def token():
         if not user or not user.enabled:
             models.db.session.delete(grant)
             models.db.session.commit()
+            return _oauth_error('invalid_grant')
+        if not keycloak.credential_allowed(user, grant.auth_method):
+            # Kept, not deleted: relaxing the policy again restores the grant.
+            models.db.session.rollback()
+            app.logger.info(
+                'OAuth refresh refused for %s (grant_id=%s): mailbox requires 2FA and the '
+                'grant was authorised without it (auth_method=%s)',
+                user.email, grant_id, grant.auth_method,
+            )
             return _oauth_error('invalid_grant')
         grant.token_generation += 1
         response = _issue_tokens(user.email, CLIENT_ID, grant.scope, grant=grant)

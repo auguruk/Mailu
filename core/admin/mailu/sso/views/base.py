@@ -27,9 +27,10 @@ def login(target):
         return _proxy()
     if flask_login.current_user.is_authenticated:
         return flask.redirect(signin.resolve(target))
-    if keycloak.enabled() and not keycloak.mfa_exemptions_exist():
-        # Every mailbox needs 2FA, so asking for the address first adds
-        # nothing. Destinations were remembered above for the finish step.
+    if keycloak.enabled() and not keycloak.mfa_exemptions_exist() and not keycloak.qualifying_passkeys_exist():
+        # Every mailbox needs 2FA and no passkey can provide it, so asking for
+        # the address first adds nothing. Destinations were remembered above
+        # for the finish step.
         return flask.redirect(flask.url_for('sso.keycloak_login'))
 
     client_ip = flask.request.headers.get('X-Real-IP', flask.request.remote_addr)
@@ -100,6 +101,7 @@ def login(target):
             signin.clear()
             flask.session.regenerate()
             flask_login.login_user(user)
+            flask.session[keycloak.SESSION_AUTH_METHOD] = keycloak.AUTH_PASSWORD
             passkeys_url = flask.url_for('ui.passkey_list')
             nudge_body = Markup(_('For phishing-resistant sign-in, use a passkey next time. <a href="{}">Manage passkeys</a>.')).format(passkeys_url)
             nudge = Markup('<span {}>{}</span>').format(
@@ -175,6 +177,7 @@ def pw_change():
         if user:
             flask.session.regenerate()
             flask_login.login_user(user)
+            flask.session[keycloak.SESSION_AUTH_METHOD] = keycloak.AUTH_PASSWORD
             user.set_password(form.pw.data, keep_sessions=set(flask.session))
             user.change_pw_next_login = False
             models.db.session.commit()
@@ -194,7 +197,7 @@ def pw_change():
 @sso.route('/logout', methods=['GET'])
 @access.authenticated
 def logout():
-    from_keycloak = flask.session.get(keycloak.SESSION_AUTH_METHOD) == 'keycloak'
+    from_keycloak = flask.session.get(keycloak.SESSION_AUTH_METHOD) == keycloak.AUTH_KEYCLOAK
     id_token = flask.session.get(keycloak.SESSION_ID_TOKEN)
     flask_login.logout_user()
     flask.session.destroy()
@@ -238,7 +241,7 @@ def _proxy():
     if user:
         flask.session.regenerate()
         flask_login.login_user(user)
-        flask.session[keycloak.SESSION_AUTH_METHOD] = 'proxy'
+        flask.session[keycloak.SESSION_AUTH_METHOD] = keycloak.AUTH_PROXY
         flask.current_app.logger.info(f'Login succeeded by proxy created user: {user} from {client_ip} through {flask.request.remote_addr}.')
         if actions := auth_flow.user_required_actions(user):
             auth_flow.require_actions(flask.session, actions, url)
@@ -265,7 +268,7 @@ def _proxy():
     models.db.session.commit()
     flask.session.regenerate()
     flask_login.login_user(user)
-    flask.session[keycloak.SESSION_AUTH_METHOD] = 'proxy'
+    flask.session[keycloak.SESSION_AUTH_METHOD] = keycloak.AUTH_PROXY
     user.send_welcome()
     flask.current_app.logger.info(f'Login succeeded by proxy created user: {user} from {client_ip} through {flask.request.remote_addr}.')
     if actions := auth_flow.user_required_actions(user):

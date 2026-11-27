@@ -115,7 +115,7 @@ def keycloak_finish():
     signin.clear()
     flask.session.regenerate()
     flask_login.login_user(user)
-    flask.session[keycloak.SESSION_AUTH_METHOD] = 'keycloak'
+    flask.session[keycloak.SESSION_AUTH_METHOD] = keycloak.AUTH_KEYCLOAK
     flask.session[keycloak.SESSION_ID_TOKEN] = id_token
     app.logger.info(
         f'Login attempt for: {user}/sso/keycloak from: {_client()}: success: '

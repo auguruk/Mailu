@@ -90,6 +90,8 @@ def realm(app, monkeypatch):
 @pytest.fixture
 def kc_user(create_user_and_token):
     user, token = create_user_and_token(email='kc@example.org', token_str='0123456789abcdef' * 2)
+    token.auth_method = keycloak.AUTH_KEYCLOAK  # created after a Keycloak sign-in
+    models.db.session.commit()
     return user
 
 
@@ -248,6 +250,7 @@ def test_keycloak_only_redirects_login_and_blocks_local_methods(app, client, rea
     assert response.headers['Location'].endswith('/sso/keycloak/login')
     assert client.get('/internal/auth/user').status_code == 403
 
+    app.config['KEYCLOAK_ALLOW_PASSKEYS'] = False
     assert client.post('/sso/passkey/options', json={}).status_code == 403
     assert client.post('/sso/passkey/verify', json={}).status_code == 403
     assert models.User.login(kc_user.email, 'password') is None

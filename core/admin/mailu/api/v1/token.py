@@ -6,7 +6,7 @@ from passlib import pwd
 
 from . import api, response_fields
 from .. import common
-from ... import models, utils
+from ... import models, utils, keycloak
 
 db = models.db
 
@@ -73,7 +73,7 @@ class Tokens(Resource):
             return {'code': 404, 'message': f'User {email} cannot be found'}, 404
         tokens = user_found.tokens
 
-        token_new = models.Token(user_email=data['email'])
+        token_new = models.Token(user_email=data['email'], auth_method=keycloak.AUTH_API)
         if 'comment' in data:
             token_new.comment = data['comment']
         if 'AuthorizedIP' in data:
@@ -146,7 +146,7 @@ class Token(Resource):
         if not user_found:
             return {'code': 404, 'message': f'User {email} cannot be found'}, 404
 
-        token_new = models.Token(user_email=email)
+        token_new = models.Token(user_email=email, auth_method=keycloak.AUTH_API)
         if 'comment' in data:
             token_new.comment = data['comment']
         if 'AuthorizedIP' in data:

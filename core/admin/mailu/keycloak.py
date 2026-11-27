@@ -7,10 +7,15 @@ multi-factor authentication through the ``acr`` or ``amr`` claim.
 
 Two-factor authentication is required per mailbox: the mailbox setting wins,
 then the domain setting, then ``KEYCLOAK_MFA_DEFAULT``. For a mailbox that
-requires it, Keycloak is the only way to start a web session, and the mailbox
-password stops working for IMAP, POP3, SMTP, Sieve and DAV. Mail clients then
-authenticate with Mailu's OAuth 2.0 tokens (whose consent page sits behind the
-Keycloak sign-in) or with app tokens created after signing in with Keycloak.
+requires it, a web session must come from Keycloak, a trusted proxy or (when
+``KEYCLOAK_ALLOW_PASSKEYS`` is on) a user-verified passkey, and the mailbox
+password stops working for IMAP, POP3, SMTP, Sieve and DAV.
+
+Every credential records how the session that created it was authenticated
+(``auth_method`` on app tokens, OAuth grants and passkeys; the session itself
+for webmail tokens). The policy is checked each time a credential is used, so
+credentials set up before 2FA was required stop working as soon as the
+mailbox, its domain or the server default starts requiring it.
 """
 
 import base64
@@ -27,16 +32,25 @@ import sqlalchemy.exc
 from flask import current_app as app
 from flask_babel import lazy_gettext as _
 
-from mailu import models
-from mailu.oauth2 import issuer
+from mailu import models, oauth2
 
 
 SESSION_AUTH_METHOD = 'auth_method'
 SESSION_PENDING = 'keycloak_pending'
 SESSION_ID_TOKEN = 'keycloak_id_token'
-# Session authentication methods that satisfy a 2FA requirement. Header
-# authentication from a whitelisted proxy remains an explicit operator choice.
-TRUSTED_AUTH_METHODS = {'keycloak', 'proxy'}
+
+# How a session, or the session that created a credential, was authenticated.
+AUTH_KEYCLOAK = 'keycloak'      # Keycloak sign-in that proved 2FA
+AUTH_PROXY = 'proxy'            # header authentication from PROXY_AUTH_WHITELIST
+AUTH_PASSKEY = 'passkey'        # user-verified passkey that itself meets the policy
+AUTH_PASSKEY_BASIC = 'passkey-basic'  # any other passkey sign-in
+AUTH_PASSWORD = 'password'
+AUTH_SETUP = 'setup'            # account setup or sign-up link
+AUTH_API = 'api'                # REST API with the server API token
+# Methods that satisfy a 2FA requirement. Header authentication from a
+# whitelisted proxy remains an explicit operator choice. AUTH_PASSKEY also
+# depends on KEYCLOAK_ALLOW_PASSKEYS.
+TRUSTED_AUTH_METHODS = {AUTH_KEYCLOAK, AUTH_PROXY}
 
 PENDING_TTL = 600
 MAX_PENDING = 5
@@ -114,8 +128,48 @@ def mfa_exemptions_exist():
     )
 
 
+def passkeys_allowed():
+    return bool(app.config.get('KEYCLOAK_ALLOW_PASSKEYS'))
+
+
+def satisfies_mfa(auth_method):
+    """Return whether a session or credential authenticated this way meets 2FA."""
+    if auth_method == AUTH_PASSKEY:
+        return passkeys_allowed()
+    return auth_method in TRUSTED_AUTH_METHODS
+
+
+def qualifying_passkeys_exist():
+    """Return whether any passkey could satisfy a 2FA requirement."""
+    if not passkeys_allowed():
+        return False
+    methods = [m for m in (AUTH_KEYCLOAK, AUTH_PROXY, AUTH_PASSKEY) if satisfies_mfa(m)]
+    return bool(
+        models.db.session.query(models.Passkey.credential_id)
+        .filter(models.Passkey.auth_method.in_(methods)).first()
+    )
+
+
 def session_is_trusted(session):
-    return session.get(SESSION_AUTH_METHOD) in TRUSTED_AUTH_METHODS
+    return satisfies_mfa(session.get(SESSION_AUTH_METHOD))
+
+
+def current_auth_method(session=None):
+    """How the current session was authenticated, for recording on new credentials.
+
+    Sessions created before methods were recorded count as password sessions.
+    """
+    session = flask.session if session is None else session
+    return session.get(SESSION_AUTH_METHOD) or AUTH_PASSWORD
+
+
+def credential_allowed(user, auth_method):
+    """Return whether a credential created by ``auth_method`` may be used now.
+
+    Evaluated on every use, so tightening the mailbox, domain or default policy
+    takes effect immediately, and relaxing it restores the credential.
+    """
+    return satisfies_mfa(auth_method) or not mfa_required_for(user)
 
 
 def load_user(user_id):
@@ -224,11 +278,11 @@ def _signing_key(kid):
 
 
 def redirect_uri():
-    return f"{issuer()}{flask.url_for('sso.keycloak_callback')}"
+    return f"{oauth2.issuer()}{flask.url_for('sso.keycloak_callback')}"
 
 
 def post_logout_redirect_uri():
-    return f"{issuer()}{flask.url_for('sso.login')}"
+    return f"{oauth2.issuer()}{flask.url_for('sso.login')}"
 
 
 def authorization_redirect(login_hint=None):

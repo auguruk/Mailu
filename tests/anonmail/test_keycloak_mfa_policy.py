@@ -34,7 +34,9 @@ def mailboxes(app, realm):
         user.set_password('password')
         models.db.session.add(user)
         models.db.session.commit()
-        token = models.Token(user_email=user.email)
+        # Created after a Keycloak sign-in; tokens created without 2FA are
+        # covered in test_keycloak_credential_policy.py.
+        token = models.Token(user_email=user.email, auth_method=keycloak.AUTH_KEYCLOAK)
         token.set_password(TOKEN)
         models.db.session.add(token)
         models.db.session.commit()
@@ -147,10 +149,15 @@ def test_password_sessions_survive_only_for_exempt_mailboxes(client, mailboxes):
         assert client.get('/internal/auth/user').status_code == status, email
 
 
-def test_passkey_sign_in_is_refused_for_2fa_addresses(client, mailboxes):
+def test_passkey_sign_in_is_refused_for_2fa_addresses_unless_allowed(app, client, mailboxes):
+    app.config['KEYCLOAK_ALLOW_PASSKEYS'] = False
     response = client.post('/sso/passkey/options', json={'email': 'kc@example.org', 'target': 'webmail'})
     assert response.status_code == 403
     assert 'two-factor' in response.get_json()['error']
+    app.config['KEYCLOAK_ALLOW_PASSKEYS'] = True
+    response = client.post('/sso/passkey/options', json={'email': 'kc@example.org', 'target': 'webmail'})
+    assert response.status_code == 200
+    assert response.get_json()['userVerification'] == 'required'
     exempt = {'email': 'legacy@example.org', 'target': 'webmail'}
     assert client.post('/sso/passkey/options', json=exempt).status_code == 200
     assert client.post('/sso/passkey/options', json={'email': '', 'target': 'webmail'}).status_code == 200
@@ -164,6 +171,19 @@ def test_without_exemptions_sign_in_goes_straight_to_keycloak(app, client, realm
     response = client.get('/sso/login')
     assert response.status_code == 302
     assert urlsplit(response.headers['Location']).path == '/sso/keycloak/login'
+    # Passkeys may still sign in, with user verification...
+    options = client.post('/sso/passkey/options', json={'email': ''})
+    assert options.status_code == 200
+    assert options.get_json()['userVerification'] == 'required'
+    # ...and once one can satisfy 2FA, the page stays so it can be used.
+    models.db.session.add(models.Passkey(
+        user=mailboxes['kc@example.org'], credential_id=b'kc-passkey', public_key=b'k',
+        aaguid='00000000-0000-0000-0000-000000000000', auth_method=keycloak.AUTH_KEYCLOAK,
+    ))
+    models.db.session.commit()
+    assert client.get('/sso/login').status_code == 200
+    app.config['KEYCLOAK_ALLOW_PASSKEYS'] = False
+    assert client.get('/sso/login').status_code == 302
     assert client.post('/sso/passkey/options', json={'email': ''}).status_code == 403
 
 

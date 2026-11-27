@@ -64,7 +64,7 @@ def registration_options(user):
     )
 
 
-def register_credential(user, payload, challenge):
+def register_credential(user, payload, challenge, auth_method=None):
     """Verify and stage a credential using the domain's passkey policy.
 
     Callers control the authorization for the user and commit the database
@@ -138,6 +138,7 @@ def register_credential(user, payload, challenge):
         backed_up=verification.credential_backed_up,
         attestation_format=attestation_format,
         name=str(payload.get('name') or 'Passkey')[:255],
+        auth_method=auth_method,
     )
     models.db.session.add(credential)
     user.passkey_enroll_next_login = False

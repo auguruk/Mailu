@@ -580,6 +580,15 @@ def verify_temp_token(email, token):
             if sessid := app.session_store.get(token):
                 session = MailuSession(sessid, app)
                 if session.get('_user_id', '') == email:
+                    from mailu import keycloak, models
+                    # A webmail session opened before 2FA was required for the
+                    # mailbox must not keep IMAP/SMTP access.
+                    if keycloak.session_is_trusted(session):
+                        return True
+                    user = models.User.get(email)
+                    if user is not None and keycloak.mfa_required_for(user):
+                        app.logger.info(f'Webmail token for {email} refused: its session did not use 2FA and the mailbox requires it')
+                        return False
                     return True
     except:
         pass

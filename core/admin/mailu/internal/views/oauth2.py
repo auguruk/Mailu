@@ -4,7 +4,7 @@ import time
 
 import flask
 
-from mailu import models
+from mailu import models, keycloak
 from mailu.internal import internal
 from mailu.oauth2 import issuer, _parse_mail_token
 
@@ -20,7 +20,7 @@ def oauth2_introspect():
     grant = models.OAuth2Grant.query.with_entities(
         models.OAuth2Grant.user_email, models.OAuth2Grant.token_generation,
         models.OAuth2Grant.access_expires_at, models.OAuth2Grant.client_id,
-        models.OAuth2Grant.scope,
+        models.OAuth2Grant.scope, models.OAuth2Grant.auth_method,
     ).filter_by(grant_id=parsed[1]).first() if parsed else None
     user = models.User.query.with_entities(
         models.User.email, models.User.enabled, models.User.enable_imap,
@@ -54,6 +54,12 @@ def oauth2_introspect():
         or grant.access_expires_at <= now or not user or not user.enabled
         or not protocol_enabled
     ):
+        return flask.jsonify(active=False)
+    if not keycloak.credential_allowed(models.User.get(user.email), grant.auth_method):
+        flask.current_app.logger.info(
+            'OAuth access token for %s refused: mailbox requires 2FA and the grant was '
+            'authorised without it (auth_method=%s)', user.email, grant.auth_method,
+        )
         return flask.jsonify(active=False)
 
     return flask.jsonify({

@@ -2220,3 +2220,13 @@ msgid ""
 "Only global administrators can exempt a mailbox from two-factor "
 "authentication."
 msgstr ""
+
+#: mailu/ui/templates/token/list.html
+msgid ""
+"This token was created without two-factor sign-in, and this mailbox now "
+"requires it. Sign in with two-factor authentication and create a new token."
+msgstr ""
+
+#: mailu/ui/templates/token/list.html
+msgid "Disabled: needs 2FA"
+msgstr ""

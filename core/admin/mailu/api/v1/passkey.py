@@ -17,7 +17,7 @@ from webauthn.helpers.structs import (
 
 from . import api, response_fields
 from .. import common
-from ... import models, passkeys as passkey_utils, utils
+from ... import models, passkeys as passkey_utils, utils, keycloak
 
 
 passkey = api.namespace('passkey', description='Passkey operations')
@@ -237,6 +237,7 @@ class UserPasskeyRegistration(Resource):
             backed_up=verification.credential_backed_up,
             attestation_format=passkey_utils.enum_value(verification.fmt),
             name=data['name'].strip()[:255],
+            auth_method=keycloak.AUTH_API,
         )
         models.db.session.add(item)
         models.db.session.commit()

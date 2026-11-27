@@ -1,4 +1,4 @@
-from mailu import models, utils, oauth2
+from mailu import models, utils, oauth2, keycloak
 from mailu.ui import ui, forms, access
 
 from passlib import pwd
@@ -31,7 +31,7 @@ def token_create(user_email):
     form.displayed_password.data = form.raw_password.data
     utils.formatCSVField(form.ip)
     if form.validate_on_submit():
-        token = models.Token(user=user)
+        token = models.Token(user=user, auth_method=keycloak.current_auth_method())
         token.set_password(form.raw_password.data)
         form.populate_obj(token)
         if form.ip.data:

@@ -36,7 +36,7 @@
       <a href="{{ url_for('.token_delete', token_id=token.id) }}" title="{% trans %}Delete{% endtrans %}"><i class="fa-solid fa-trash"></i></a>
     </td>
     <td>{{ token.id }}</td>
-    <td>{{ token.comment }}</td>
+    <td>{{ token.comment }}{% if token.blocked_by_mfa %} <span class="badge text-bg-warning" title="{% trans %}This token was created without two-factor sign-in, and this mailbox now requires it. Sign in with two-factor authentication and create a new token.{% endtrans %}">{% trans %}Disabled: needs 2FA{% endtrans %}</span>{% endif %}</td>
     <td>{{ token.ip | join(', ') or "any" }}</td>
     <td data-sort="{{ token.created_at or '0000-00-00' }}">{{ token.created_at | format_date }}</td>
     <td data-sort="{{ token.updated_at or '0000-00-00' }}">{{ token.updated_at | format_date }}</td>

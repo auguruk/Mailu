@@ -214,12 +214,19 @@ mailbox, the domain, or the server default.
 3. Otherwise, Mailu asks for your password on the next page, or you can use a
    passkey. **Use a different e-mail address** returns to the first step.
 
+Instead of entering your address, you can choose **Use a passkey**. If your
+mailbox requires two-factor authentication, this works only with a passkey you
+added after signing in with two-factor authentication, and you must confirm
+it with its PIN or biometric. The server can turn this off; Keycloak is then
+the only way in.
+
 The page also offers a **Sign in with Keycloak** button. Signing in through
 Keycloak always requires a second factor, even for mailboxes that do not
 require one.
 
-If every mailbox requires two-factor authentication, the sign-in page skips
-the email step and opens Keycloak directly.
+If every mailbox requires two-factor authentication and no passkey can be
+used instead, the sign-in page skips the email step and opens Keycloak
+directly.
 
 **Mail apps (IMAP, POP3, SMTP and Sieve) and contacts and calendars**
 
@@ -234,15 +241,27 @@ from CalDAV/CardDAV clients. Use one of these instead:
   Create one per app or device after signing in, and enter it as the app's
   password for both incoming and outgoing mail.
 
+**Tokens and apps set up before two-factor authentication was required**
+
+Authentication tokens, authorized mail apps and passkeys only keep working for
+a mailbox that requires two-factor authentication if they were created after
+a two-factor sign-in. Those created earlier, or with just a password, stop
+working as soon as the mailbox, its domain or the server starts requiring it.
+The token list marks them **Disabled: needs 2FA**. Sign in with two-factor
+authentication, then create new tokens, approve your mail apps again and add
+your passkeys again, and delete the old ones. Tokens created by an
+administrator through the API do not count as two-factor either.
+
 **Passwords, passkeys and signing out**
 
-For a mailbox that requires two-factor authentication, password and passkey
-sign-in are refused, and **Update password** points to your Keycloak account
-instead: the Mailu password is no longer used. Signing out of Mailu also signs
+For a mailbox that requires two-factor authentication, password sign-in is
+refused, passkey sign-in works only as described above, and **Update password**
+points to your Keycloak account instead: the Mailu password is no longer used. Signing out of Mailu also signs
 you out of Keycloak, so the next sign-in asks for the second factor again.
 When an administrator starts requiring two-factor authentication for a
-mailbox, browser sessions that were opened with a password end, and the user
-signs in again through Keycloak.
+mailbox, browser sessions that were opened with a password end, Webmail stops
+reaching the mailbox until you sign in again, and the user signs in again with
+two-factor authentication.
 
 
 .. _webadministration_auto-reply:

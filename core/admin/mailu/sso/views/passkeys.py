@@ -175,7 +175,7 @@ def passkey_signup_register(token):
         flask.session.pop('pending_passkey_signup', None)
         return flask.jsonify(error='This email address is no longer available. Start signup again.'), 409
     try:
-        webauthn_config.register_credential(user, payload, challenge)
+        webauthn_config.register_credential(user, payload, challenge, auth_method=keycloak.AUTH_SETUP)
     except webauthn_config.PasskeyRegistrationError as exc:
         flask.current_app.logger.warning(
             'Public passkey signup rejected user=%s reason=%s', user.email, exc.reason,
@@ -231,7 +231,7 @@ def account_setup_register(token):
     if utils.is_demo_account(user):
         return flask.jsonify(error=utils.DEMO_ACCOUNT_NOTICE), 403
     try:
-        registration = webauthn_config.register_credential(user, payload, challenge)
+        registration = webauthn_config.register_credential(user, payload, challenge, auth_method=keycloak.AUTH_SETUP)
     except webauthn_config.PasskeyRegistrationError as exc:
         flask.current_app.logger.warning(
             'Passkey enrollment-link registration rejected user=%s reason=%s',
@@ -296,7 +296,9 @@ def passkey_authentication_options():
     email = (payload.get('email') or '').strip()
     if email and not utils.is_valid_email(email):
         return flask.jsonify(error='Enter a valid email address, or leave it blank to choose a passkey.'), 400
-    if not keycloak.mfa_exemptions_exist() or (email and keycloak.mfa_required_for(email=email)):
+    mfa_required = (not keycloak.mfa_exemptions_exist()
+                    or bool(email and keycloak.mfa_required_for(email=email)))
+    if mfa_required and not keycloak.passkeys_allowed():
         return flask.jsonify(error=SSO_REQUIRED), 403
     target = payload.get('target', 'admin')
     if target == 'admin' and str(flask.current_app.config['ADMIN']).upper() != 'FALSE':
@@ -328,7 +330,7 @@ def passkey_authentication_options():
         # as preferred and let verification enforce the credential's domain policy.
         user_verification=(
             UserVerificationRequirement.REQUIRED
-            if domain and domain.passkey_require_uv
+            if mfa_required or (domain and domain.passkey_require_uv)
             else UserVerificationRequirement.PREFERRED
         ),
     )
@@ -346,7 +348,7 @@ def passkey_authentication_options():
 
 @sso.route('/passkey/verify', methods=['POST'])
 def passkey_authenticate():
-    if not keycloak.mfa_exemptions_exist():
+    if not keycloak.mfa_exemptions_exist() and not keycloak.passkeys_allowed():
         return flask.jsonify(error=SSO_REQUIRED), 403
     if error := _csrf_error():
         return error
@@ -365,10 +367,17 @@ def passkey_authenticate():
     if email:
         query = query.filter_by(user_email=email)
     credential = query.first()
-    if credential and credential.user.enabled and credential.user.requires_mfa:
+    requires_mfa = bool(credential and credential.user.enabled and credential.user.requires_mfa)
+    if requires_mfa and not (keycloak.passkeys_allowed() and keycloak.satisfies_mfa(credential.auth_method)):
+        # Passkeys only count as 2FA when they were registered from a session
+        # that itself satisfied 2FA; one added with just the password, for
+        # example before 2FA was required, does not.
         flask.current_app.logger.warning(
-            'Passkey authentication rejected user=%s reason=mailbox_requires_2fa ip=%s',
-            credential.user_email, flask.request.headers.get('X-Real-IP', flask.request.remote_addr),
+            'Passkey authentication rejected user=%s credential=%s reason=mailbox_requires_2fa '
+            'registered_with=%s passkeys_allowed=%s ip=%s',
+            credential.user_email, bytes_to_base64url(credential.credential_id)[:16],
+            credential.auth_method, keycloak.passkeys_allowed(),
+            flask.request.headers.get('X-Real-IP', flask.request.remote_addr),
         )
         return flask.jsonify(error=SSO_REQUIRED), 403
     if not credential or not credential.user.enabled:
@@ -406,7 +415,7 @@ def passkey_authenticate():
             credential_current_sign_count=(
                 credential.sign_count if domain.passkey_require_sign_count_increase else 0
             ),
-            require_user_verification=credential.user.domain.passkey_require_uv,
+            require_user_verification=requires_mfa or credential.user.domain.passkey_require_uv,
         )
     except Exception as exc:
         flask.current_app.logger.warning(
@@ -418,7 +427,7 @@ def passkey_authenticate():
             flask.request.headers.get('X-Real-IP', flask.request.remote_addr),
         )
         error_text = str(exc).lower()
-        if domain.passkey_require_uv and ('user verification' in error_text or 'user_verified' in error_text):
+        if (requires_mfa or domain.passkey_require_uv) and ('user verification' in error_text or 'user_verified' in error_text):
             message = str(_(
                 'This domain requires user verification. Retry and complete PIN, biometric, '
                 'or device verification on your passkey.'
@@ -514,6 +523,11 @@ def passkey_authenticate():
     signin.clear()
     flask.session.regenerate()
     flask_login.login_user(credential.user)
+    flask.session[keycloak.SESSION_AUTH_METHOD] = (
+        keycloak.AUTH_PASSKEY
+        if verification.user_verified and keycloak.satisfies_mfa(credential.auth_method)
+        else keycloak.AUTH_PASSKEY_BASIC
+    )
     response = signin.remember_preference(
         flask.jsonify(redirect=destination or flask.current_app.config['WEB_ADMIN']),
         destination or flask.current_app.config['WEB_ADMIN'],

@@ -566,23 +566,48 @@ change the domain setting or exempt a mailbox; domain managers can require
 2FA for a mailbox or set it back to the domain setting. The REST API exposes
 the same setting as ``mfa_required`` (``true``, ``false`` or ``null``).
 
-For a mailbox that requires it, the second factor applies to every way in:
+For a mailbox that requires it, Mailu accepts only sessions and credentials
+that were set up with a second factor:
 
 - **Webmail and the admin interface**: the sign-in page asks for the e-mail
   address first. Addresses that require 2FA continue at Keycloak, with the
   address passed as a login hint; the others continue with a password or
-  passkey. Password and passkey sign-in are refused for these mailboxes, and
-  web sessions that Keycloak did not create (for example, sessions opened
+  passkey. Password sign-in is refused for these mailboxes. Passkey sign-in
+  is accepted only as described under ``KEYCLOAK_ALLOW_PASSKEYS`` below. Web
+  sessions that were not created through Keycloak, a qualifying passkey or
+  trusted header authentication (for example, sessions opened with a password
   before 2FA was required) are signed out. When no domain or mailbox is
-  exempt and ``KEYCLOAK_MFA_DEFAULT`` is on, ``/sso/login`` goes straight to
-  Keycloak.
+  exempt, ``KEYCLOAK_MFA_DEFAULT`` is on and no passkey qualifies,
+  ``/sso/login`` goes straight to Keycloak.
 - **IMAP, POP3, SMTP submission and Sieve**: mailbox passwords are rejected.
   Mail clients that support OAuth2 (such as Thunderbird) use
   :ref:`Mailu's OAuth2 server <oauth2_native_clients>`, whose consent page
-  requires a Keycloak sign-in. Other clients use an authentication token
+  requires a 2FA sign-in. Other clients use an authentication token
   (application password) that the user creates under *Authentication tokens*
-  after signing in with Keycloak.
+  after a 2FA sign-in.
 - **CalDAV/CardDAV**: use an authentication token for the same reason.
+- **Webmail's own IMAP and SMTP access** uses a temporary token tied to the
+  web session, and follows the same rule as that session.
+
+Mailu records how each authentication token, OAuth grant and passkey was
+authorised: by the method used to sign in to the session that created it
+(Keycloak, trusted header authentication, a passkey, a password), or by the
+REST API or an account setup link. The policy is checked every time one is
+used. When a mailbox, its domain or ``KEYCLOAK_MFA_DEFAULT`` starts requiring
+2FA, tokens, grants and passkeys that were not created from a 2FA session stop
+working at once, including those created before this feature was installed.
+The token list marks them *Disabled: needs 2FA*. Users sign in with 2FA and
+create them again. Nothing is deleted, so setting the policy back restores
+them. Tokens created through the REST API and passkeys added with an account
+setup link never count as 2FA.
+
+What the policy does not cover:
+
+- Header authentication (``PROXY_AUTH_WHITELIST``) is trusted as 2FA. The
+  proxy is responsible for the second factor.
+- The server ``API_TOKEN`` and the ``flask mailu`` command line are
+  administrator credentials and are not affected.
+- Disabling a user in Keycloak does not disable the Mailu mailbox; see below.
 
 Configure the following settings:
 
@@ -611,6 +636,14 @@ Configure the following settings:
   already exist.
 - ``KEYCLOAK_SCOPES`` (default: ``openid email profile``) and
   ``KEYCLOAK_DISPLAY_NAME`` (default: ``Keycloak``, the sign-in button label).
+- ``KEYCLOAK_ALLOW_PASSKEYS`` (default: True): accept Mailu's own passkeys as
+  two-factor sign-in for mailboxes that require it. A passkey qualifies only
+  when it was registered from a session that itself satisfied 2FA, and Mailu
+  then requires user verification (PIN or biometric) for that sign-in,
+  whatever the domain's passkey policy says. Passkeys registered with a
+  password, through the REST API or with an account setup link do not
+  qualify. Set it to False to accept only Keycloak, which can still offer
+  WebAuthn as its own second factor.
 
 In Keycloak:
 
@@ -626,6 +659,12 @@ In Keycloak:
    *Advanced* → *Authentication flow overrides*) or the realm's browser flow.
 4. Make sure users have a verified e-mail address that matches their Mailu
    mailbox.
+5. Before requiring 2FA for a mailbox, make sure its owner can complete the
+   second factor in Keycloak. That means either an authenticator is already
+   registered for them, or the realm lets them register one during sign-in
+   (*Authentication* → *Required actions* → *Configure OTP* enabled, and a
+   flow that runs it). Otherwise Keycloak ends the sign-in with *Invalid
+   username or password* after the password step.
 
 Signing out of Mailu also ends the Keycloak session, so the next sign-in asks
 for the second factor again. Disabling a user in Keycloak stops new sign-ins
@@ -636,8 +675,8 @@ Sign-in through Keycloak always requires the second factor, including for
 exempt mailboxes that choose the Keycloak button.
 
 If Keycloak is unreachable, mailboxes that require 2FA cannot sign in to the
-web interfaces. Existing authentication tokens and OAuth access tokens keep
-working. A global administrator whose own mailbox is exempt can still sign in
+web interfaces, except with a qualifying passkey. Authentication tokens and
+OAuth grants created with 2FA keep working. A global administrator whose own mailbox is exempt can still sign in
 with a password and change policies; otherwise, set ``KEYCLOAK_MFA_DEFAULT=False``
 temporarily (domain and mailbox settings that say *Required* still apply).
 

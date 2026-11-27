@@ -5,7 +5,7 @@ from flask_babel import lazy_gettext as _
 from webauthn import options_to_json
 from webauthn.helpers import bytes_to_base64url, base64url_to_bytes
 
-from mailu import models, utils, passkeys as webauthn_config, auth_flow, setup_tokens
+from mailu import models, utils, keycloak, passkeys as webauthn_config, auth_flow, setup_tokens
 from mailu.ui import ui, access
 
 
@@ -144,7 +144,9 @@ def passkey_register(user_email):
     if not challenge or challenge_user != user.email or not payload:
         return flask.jsonify(error='Registration expired. Please try again.'), 400
     try:
-        registration = webauthn_config.register_credential(user, payload, challenge)
+        registration = webauthn_config.register_credential(
+            user, payload, challenge, auth_method=keycloak.current_auth_method(),
+        )
     except webauthn_config.PasskeyRegistrationError as exc:
         flask.current_app.logger.warning(
             'Passkey registration rejected actor=%s user=%s domain=%s reason=%s ip=%s',
