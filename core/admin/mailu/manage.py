@@ -17,7 +17,7 @@ from flask.cli import FlaskGroup, with_appcontext
 
 from mailu import models, oauth2
 from mailu.schemas import MailuSchema, Logger, RenderJSON
-from mailu import setup_tokens
+from mailu import setup_tokens, sso_policy
 
 
 db = models.db
@@ -111,7 +111,8 @@ def user_add(username, password):
         localpart=localpart, domain=domain, global_admin=False,
         change_pw_next_login=True,
     )
-    create_setup_link = password is None
+    # Check the address itself: the new account's domain is not flushed yet.
+    create_setup_link = password is None and not sso_policy.sso_required_for_address(email)
     account.set_password(
         password if password is not None else secrets.token_urlsafe(48),
     )
@@ -126,6 +127,8 @@ def user_add(username, password):
         with app.test_request_context(base_url=f"https://{hostname}"):
             link = url_for('sso.account_setup', token=raw_token, _external=True)
         click.echo(f"One-time account setup link (expires {expires_at.isoformat()}): {link}")
+    elif password is None:
+        click.echo(f"Created {email!r}. It signs in with single sign-on, so no setup link was issued.")
 
 
 @user.command('remove')
@@ -155,6 +158,8 @@ def user_reset(username):
     account = models.db.session.get(models.User, email)
     if not account:
         raise click.ClickException(f'user {email!r} does not exist')
+    if not sso_policy.setup_links_allowed(account):
+        raise click.ClickException(sso_policy.SETUP_LINK_REFUSED)
     raw_token, expires_at = setup_tokens.issue(
         account, app.config['ACCOUNT_SETUP_TOKEN_TTL'],
     )

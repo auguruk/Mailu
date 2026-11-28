@@ -5,7 +5,7 @@ import secrets
 
 from . import api, response_fields
 from .. import common
-from ... import models, utils, setup_tokens
+from ... import models, utils, setup_tokens, sso_policy
 
 db = models.db
 
@@ -344,6 +344,8 @@ class UserSetupLink(Resource):
         account = models.db.session.get(models.User, email)
         if not account:
             return {'code': 404, 'message': f'User {email} cannot be found'}, 404
+        if not sso_policy.setup_links_allowed(account):
+            return {'code': 409, 'message': sso_policy.SETUP_LINK_REFUSED}, 409
         raw_token, expires_at = setup_tokens.issue(
             account, flask.current_app.config['ACCOUNT_SETUP_TOKEN_TTL'],
         )

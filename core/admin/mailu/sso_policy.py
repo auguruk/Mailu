@@ -39,18 +39,24 @@ def is_break_glass(email):
     return bool(email) and email.strip().lower() in _setting_set('OIDC_BREAK_GLASS')
 
 
+def domain_requires_sso(domain_name):
+    """Whether mailboxes in this domain must sign in through SSO (ignoring break-glass)."""
+    config = flask.current_app.config
+    if not config.get('OIDC_ENABLED') or not domain_name:
+        return False
+    domains = _setting_set('OIDC_REQUIRED_DOMAINS')
+    return '*' in domains or domain_name.strip().lower() in domains
+
+
 def sso_required_for_address(email):
     """Whether a mailbox address must sign in through SSO.
 
     This depends only on the address's domain and the break-glass list, not
     on whether the mailbox exists, so the answer reveals no mailboxes.
     """
-    config = flask.current_app.config
-    if not config.get('OIDC_ENABLED') or not email or '@' not in email:
+    if not email or '@' not in email:
         return False
-    domains = _setting_set('OIDC_REQUIRED_DOMAINS')
-    domain = email.rsplit('@', 1)[1].strip().lower()
-    if '*' not in domains and domain not in domains:
+    if not domain_requires_sso(email.rsplit('@', 1)[1]):
         return False
     return not is_break_glass(email)
 
@@ -74,3 +80,15 @@ def method_allowed(user, method):
 def session_method(session):
     """The session's sign-in method. Sessions from before this existed count as password."""
     return session.get(SESSION_AUTH_METHOD_KEY) or METHOD_PASSWORD
+
+
+SETUP_LINK_REFUSED = (
+    'This account signs in with single sign-on, so account setup and recovery '
+    'links are not available for it. Sign in through the identity provider instead.'
+)
+
+
+def setup_links_allowed(user):
+    """Setup links let the holder register a passkey or set a password without
+    SSO, so they are refused for mailboxes that must use SSO."""
+    return not sso_required(user)

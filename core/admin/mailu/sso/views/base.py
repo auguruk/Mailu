@@ -155,6 +155,12 @@ def pw_change():
     if flask_login.current_user.passkeys or app.config.get('PASSKEY_REQUIRED', False):
         flask.flash(_('Password sign-in is disabled because passkeys are required.'), 'info')
         return flask.redirect(flask.url_for('ui.passkey_list'))
+    if sso_policy.sso_required(flask_login.current_user):
+        if 'password_change' in flask.session.get(auth_flow.SESSION_ACTIONS, []):
+            # Queued before the policy applied: drop it and continue sign-in.
+            return auth_flow.complete_action(flask.session, 'password_change')
+        flask.flash(_('This account signs in with single sign-on, so it has no Mailu password to change.'), 'info')
+        return flask.redirect(flask.url_for('ui.user_settings'))
     client_ip = flask.request.headers.get('X-Real-IP', flask.request.remote_addr)
     client_port = flask.request.headers.get('X-Real-Port', None)
     form = forms.PWChangeForm()

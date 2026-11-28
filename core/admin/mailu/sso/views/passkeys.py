@@ -91,12 +91,21 @@ def _render_account_setup(user, token, password_form=None, registration_form=Non
     return response
 
 
+def _log_refused_setup_link(user, step):
+    flask.current_app.logger.warning(
+        'Account setup link refused for %s (%s): single sign-on is required', user.email, step,
+    )
+
+
 @sso.route('/account/setup/<token>', methods=['GET'], endpoint='account_setup')
 @sso.route('/passkey/enroll/<token>', methods=['GET'], endpoint='passkey_enroll')
 def account_setup(token):
     grant = setup_tokens.lookup(token) or flask.abort(404)
     if not grant.user.enabled:
         flask.abort(404)
+    if not sso_policy.setup_links_allowed(grant.user):
+        _log_refused_setup_link(grant.user, 'open')
+        flask.abort(403, sso_policy.SETUP_LINK_REFUSED)
     return _render_account_setup(grant.user, token)
 
 
@@ -114,6 +123,9 @@ def _pending_passkey_signup(token):
     except (KeyError, ValueError):
         return None, None
     if domain_name != domain.name:
+        return None, None
+    if sso_policy.sso_required_for_address(state['email']):
+        # Mailboxes in SSO domains come from the identity provider.
         return None, None
     user = models.User(localpart=localpart, domain=domain)
     user.quota_bytes = state['quota_bytes']
@@ -207,6 +219,9 @@ def account_setup_options(token):
     if not grant or not grant.user.enabled:
         return flask.jsonify(error='This account setup link has expired or was already used.'), 410
     user = grant.user
+    if not sso_policy.setup_links_allowed(user):
+        _log_refused_setup_link(user, 'passkey options')
+        return flask.jsonify(error=sso_policy.SETUP_LINK_REFUSED), 403
     if utils.is_demo_account(user):
         return flask.jsonify(error=utils.DEMO_ACCOUNT_NOTICE), 403
     options = webauthn_config.registration_options(user)
@@ -227,6 +242,9 @@ def account_setup_register(token):
     if not grant or not grant.user.enabled or session_hash != grant.token_hash or not challenge or not payload:
         return flask.jsonify(error='This account setup link has expired. Start again with a new link.'), 410
     user = grant.user
+    if not sso_policy.setup_links_allowed(user):
+        _log_refused_setup_link(user, 'passkey registration')
+        return flask.jsonify(error=sso_policy.SETUP_LINK_REFUSED), 403
     if utils.is_demo_account(user):
         return flask.jsonify(error=utils.DEMO_ACCOUNT_NOTICE), 403
     try:
@@ -260,6 +278,9 @@ def account_setup_password(token):
     if not grant or not grant.user.enabled:
         flask.abort(404)
     user = grant.user
+    if not sso_policy.setup_links_allowed(user):
+        _log_refused_setup_link(user, 'password')
+        flask.abort(403, sso_policy.SETUP_LINK_REFUSED)
     if utils.is_demo_account(user):
         flask.abort(403, utils.DEMO_ACCOUNT_NOTICE)
     if _account_setup_requires_passkey(user) or user.passkeys:
