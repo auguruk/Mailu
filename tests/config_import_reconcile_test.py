@@ -47,6 +47,8 @@ def _invoke(app, command, *arguments, input=None):
 def _replace_import(data, *, dry_run=False):
     context = {
         'import': True,
+        # Exports from _export_data include secrets, as config-export --secrets does.
+        'secrets': True,
         'update': False,
         'clear': True,
         'callback': lambda *args, **kwargs: None,
@@ -124,6 +126,7 @@ def test_export_default_import_preserves_user_identity_and_authority(
     imported = _invoke(
         app,
         'config-import',
+        '--secrets',
         '--quiet',
         '-',
         input=source,
@@ -296,20 +299,14 @@ def test_default_import_dry_run_rolls_back_reconciliation(app):
         assert models.ScimResource.get_exact(resource_id) is not None
 
 
-def test_failed_default_import_cannot_defer_rejected_dkim_write(
-    app,
-    tmp_path,
-):
+def test_failed_default_import_cannot_defer_rejected_dkim_write(app):
     with app.app_context():
-        app.config['DKIM_PATH'] = str(
-            tmp_path / '{domain}.{selector}.key'
-        )
         domain = _domain('dkim.example')
         domain.generate_dkim_key()
         models.db.session.commit()
-        key_path = domain._dkim_file()  # pylint: disable=protected-access
-        with open(key_path, 'rb') as handle:
-            original_key = handle.read()
+        original_keys = {
+            (key.selector, key.private_key) for key in domain.dkim_keys
+        }
         user = _user('dkim-user', domain=domain)
         data = _export_data()
         domain_data = next(
@@ -320,25 +317,34 @@ def test_failed_default_import_cannot_defer_rejected_dkim_write(
             item for item in data['user']
             if item['email'] == user.email
         )
+        # Ask for a new key, and make the import fail on the missing password.
         domain_data['dkim_key'] = '-generate-'
+        domain_data.pop('dkim_keys', None)
         user_data.pop('password')
 
         result = _invoke(
             app,
             'config-import',
+            '--secrets',
             '--quiet',
             '-',
             input=RenderYAML.dumps(data),
         )
         assert result.exit_code != 0
-        with open(key_path, 'rb') as handle:
-            assert handle.read() == original_key
+        models.db.session.remove()
+        domain = models.db.session.get(models.Domain, 'dkim.example')
+        assert {
+            (key.selector, key.private_key) for key in domain.dkim_keys
+        } == original_keys
 
-        restored = models.db.session.get(models.Domain, domain.name)
-        restored.signup_enabled = not restored.signup_enabled
+        # A later, unrelated commit must not apply the rejected key either.
+        domain.signup_enabled = not domain.signup_enabled
         models.db.session.commit()
-        with open(key_path, 'rb') as handle:
-            assert handle.read() == original_key
+        models.db.session.remove()
+        domain = models.db.session.get(models.Domain, 'dkim.example')
+        assert {
+            (key.selector, key.private_key) for key in domain.dkim_keys
+        } == original_keys
 
 
 def test_default_import_keeps_replacement_semantics(app):
@@ -557,6 +563,7 @@ def test_default_import_tombstones_absent_managed_group(app):
     result = _invoke(
         app,
         'config-import',
+        '--secrets',
         '--quiet',
         '-',
         input=source,
@@ -593,6 +600,7 @@ def test_default_import_rejects_managed_group_mutation_atomically(app):
     result = _invoke(
         app,
         'config-import',
+        '--secrets',
         '--quiet',
         '-',
         input=source,

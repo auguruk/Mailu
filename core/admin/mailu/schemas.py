@@ -900,11 +900,34 @@ class BaseSchema(ma.SQLAlchemyAutoSchema, Storage):
             return None
         raise KeyError(name)
 
+    def _instance_for_raw_item(self, data):
+        """Find the persistent row for not-yet-deserialized input.
+
+        This runs before load, so key fields still hold their serialized form,
+        such as base64 text for a binary passkey credential ID. Deserialize the
+        key fields first so the lookup compares like with like.
+        """
+        keys = getattr(self.Meta, 'primary_keys', None) or [
+            column.name
+            for column in self.opts.model.__table__.primary_key.columns
+        ]
+        lookup = dict(data)
+        for key in keys:
+            field = self.load_fields.get(key)
+            if field is None or key not in lookup:
+                continue
+            try:
+                lookup[key] = field.deserialize(lookup[key], key, data)
+            except ValidationError:
+                # Let normal schema validation report the bad value.
+                return None
+        return self.get_instance(lookup)
+
     def _prepare_replacement_item(self, data):
         """Reset omitted public fields while retaining the persistent row."""
         if type(data) is not dict:
             return data
-        instance = self.get_instance(data)
+        instance = self._instance_for_raw_item(data)
         if instance is None:
             return data
         for name, field in self.load_fields.items():

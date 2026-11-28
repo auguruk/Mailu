@@ -447,28 +447,9 @@ def config_import(verbose=0, secrets=False, debug=False, quiet=False, color=Fals
     }
 
     schema = MailuSchema(only=MailuSchema.Meta.order, context=context)
-    absent = object()
-    dkim_state = [
-        (
-            domain,
-            domain.__dict__.get('_dkim_key', absent),
-            domain.__dict__.get('_dkim_key_on_disk', absent),
-        )
-        for domain in models.Domain.query.all()
-    ]
-
     def rollback():
-        """Roll back SQL and unmapped Domain key cache state."""
+        """Roll back the import. DKIM keys are DkimKey rows, so this covers them."""
         db.session.rollback()
-        for domain, key, on_disk in dkim_state:
-            for name, value in (
-                ('_dkim_key', key),
-                ('_dkim_key_on_disk', on_disk),
-            ):
-                if value is absent:
-                    domain.__dict__.pop(name, None)
-                else:
-                    domain.__dict__[name] = value
 
     try:
         # import source
