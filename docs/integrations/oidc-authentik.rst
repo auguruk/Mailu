@@ -1,88 +1,331 @@
-OpenID Connect with Authentik
-=============================
+Single sign-on and provisioning with authentik
+=============================================
 
-Mailu can use OpenID Connect for web/admin authentication. This is intended for
-browser login only. SMTP, IMAP, POP3, submission, and sieve clients continue to
-use Mailu-managed passwords or application-specific passwords.
+This guide connects Mailu to `authentik <https://goauthentik.io>`_ so that:
 
-Provider settings
------------------
+* users sign in to the Mailu admin interface and webmail with their authentik
+  account (OpenID Connect);
+* mail clients that support OAuth2, such as Thunderbird, sign in to IMAP,
+  SMTP, POP3 and ManageSieve through authentik, including any multi-factor
+  authentication that authentik enforces;
+* authentik creates, updates and disables Mailu mailboxes, and keeps
+  alias-backed groups in step with authentik groups (SCIM).
 
-Create an Authentik OAuth2/OpenID provider with:
+How the pieces fit together
+---------------------------
 
-* Client type: confidential
-* Grant type: authorization code
-* Scopes: ``openid email profile``
-* Redirect URI: ``https://<mail-host>/sso/oidc/callback``
-* Signing key: select an asymmetric signing key. Prefer ``EdDSA`` or
-  ``ES256`` where supported; ``RS256`` remains accepted for providers that only
-  expose RSA signing keys.
+.. code-block:: text
 
-Mailu validates ID-token signatures against the provider JWKS and allows
-``EdDSA``, ``ES256``, and ``RS256`` by default. If the Authentik provider has no
-signing key configured, Authentik may advertise a symmetric algorithm such as
-``HS256``; Mailu rejects symmetric ``HS*`` ID tokens.
+   Browser login       Mailu /sso/login ──"Sign in with OpenID Connect"──▶ authentik
+                       ◀── authorization code ── /sso/oidc/callback ── Mailu session
 
-Mailu configuration
--------------------
+   Mail client (OAuth) client ──▶ Mailu /admin/oauth2/authorize ──(not signed in)──▶ /sso/login
+                       ──▶ authentik login (+MFA) ──▶ back to the Mailu consent screen
+                       ◀── Mailu access + refresh token ── IMAP/SMTP use XOAUTH2/OAUTHBEARER
 
-Enable OIDC and point Mailu at the provider discovery document:
+   Provisioning        authentik SCIM provider ──Bearer API_TOKEN──▶ Mailu /api/scim/v2
+
+authentik is the identity provider for browser sign-in only. Mailu remains the
+OAuth2 authorization server for mail protocols: mail clients receive tokens
+issued by Mailu, not by authentik, and Dovecot and Postfix validate those
+tokens against Mailu. authentik is involved because the user has to sign in to
+Mailu, through authentik, before approving the mail app.
+
+Mailboxes created over SCIM get a random password that nobody knows. Users of
+those mailboxes therefore connect mail clients either with OAuth2 or with an
+application token that they create in the Mailu web interface after signing in
+through authentik.
+
+Before you start
+----------------
+
+* Mailu and authentik must both be served over HTTPS.
+* Every mail domain that authentik will provision must already exist in Mailu.
+  Neither SCIM nor OIDC creates domains.
+* Decide on one source of mailboxes. When SCIM provisions users, leave
+  ``OIDC_CREATE_USER=false`` so that a browser login can never create a mailbox
+  that authentik's SCIM provider does not know about.
+* Make sure that each authentik user's email address is the full Mailu mailbox
+  address, for example ``alice@example.com``. Mailu matches users on that
+  address for both OIDC and SCIM.
+
+In the examples below, Mailu is at ``https://mail.example.com`` and authentik
+is at ``https://auth.example.com``.
+
+Part 1: browser sign-in with OpenID Connect
+-------------------------------------------
+
+1.1 Email scope mapping in authentik
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Mailu requires the ``email_verified`` claim to be ``true``
+(``OIDC_REQUIRE_EMAIL_VERIFIED=true``). authentik's built-in
+*authentik default OAuth Mapping: OpenID 'email'* always returns
+``"email_verified": False``, so every login would be rejected.
+
+In authentik, go to *Customization* → *Property Mappings* → *Create* →
+*Scope Mapping*:
+
+* Name: ``Mailu: email (verified)``
+* Scope name: ``email``
+* Expression:
+
+  .. code-block:: python
+
+     return {
+         "email": request.user.email,
+         # Only claim verification when authentik administrators control
+         # every user's email address, as they do for Mailu mailboxes.
+         "email_verified": request.user.email != "",
+     }
+
+Only do this when authentik administrators set users' email addresses and
+users cannot change them themselves. Otherwise a user could set someone else's
+address in authentik and sign in to that mailbox. In authentik, users can edit
+their own email address unless you remove that field from the user settings
+flow or prompt stage, so check that first.
+
+1.2 Provider and application
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+*Applications* → *Applications* → *Create with provider*:
+
+* Application name: ``Mailu``, slug: ``mailu``.
+* Provider type: *OAuth2/OpenID Provider*.
+* Authorization flow: *default-provider-authorization-implicit-consent*
+  (or the explicit-consent flow if you want users to confirm).
+* Client type: **Confidential**.
+* Redirect URIs: *Strict*, ``https://mail.example.com/sso/oidc/callback``.
+  Add one entry per hostname that users browse to.
+* Signing key: an asymmetric key, for example *authentik Self-signed
+  Certificate*. Without a signing key authentik signs ID tokens with
+  ``HS256``, which Mailu rejects. Mailu accepts ``EdDSA``, ``ES256`` and
+  ``RS256`` by default.
+* Advanced protocol settings → Scopes: keep *openid* and *profile*, remove the
+  default *email* mapping, and add ``Mailu: email (verified)``.
+* Subject mode: any. Mailu uses the email claim, not ``sub``.
+
+Copy the *Client ID* and *Client Secret*. Under *Policy / Group / User
+Bindings*, bind the group of mail users, so that only they can use the
+application.
+
+**Multi-factor authentication** is configured in authentik, not in Mailu. Use
+an authentication flow that includes an authenticator validation stage, either
+as the brand's default authentication flow or as the provider's
+*Authentication flow*. It then applies to both browser sign-in and the OAuth2
+authorization of mail clients.
+
+1.3 Mailu settings
+~~~~~~~~~~~~~~~~~~
+
+Add to ``mailu.env``:
 
 .. code-block:: text
 
    OIDC_ENABLED=true
-   OIDC_DISCOVERY_URL=https://<auth-host>/application/o/<application-slug>/.well-known/openid-configuration
-   OIDC_CLIENT_ID=<client-id>
-   OIDC_CLIENT_SECRET=<client-secret>
-   OIDC_REDIRECT_URI=https://<mail-host>/sso/oidc/callback
-
-The discovery document should provide the authorization, token, UserInfo, and
-JWKS endpoints. If discovery is not available, configure the endpoints explicitly:
-
-.. code-block:: text
-
-   OIDC_AUTHORIZATION_ENDPOINT=https://<auth-host>/application/o/authorize/
-   OIDC_TOKEN_ENDPOINT=https://<auth-host>/application/o/token/
-   OIDC_USERINFO_ENDPOINT=https://<auth-host>/application/o/userinfo/
-   OIDC_JWKS_URI=https://<auth-host>/application/o/<application-slug>/jwks/
-
-Optional settings:
-
-.. code-block:: text
-
-   OIDC_SCOPES=openid email profile
-   OIDC_EMAIL_CLAIM=email
-   OIDC_REQUIRE_EMAIL_VERIFIED=true
+   OIDC_DISCOVERY_URL=https://auth.example.com/application/o/mailu/.well-known/openid-configuration
+   OIDC_CLIENT_ID=<client id>
+   OIDC_CLIENT_SECRET=<client secret>
+   OIDC_REDIRECT_URI=https://mail.example.com/sso/oidc/callback
    OIDC_CREATE_USER=false
-   OIDC_ALLOWED_DOMAINS=example.com,example.org
-   OIDC_CLIENT_AUTH_METHOD=client_secret_basic
-   OIDC_JWT_ALGORITHMS=EdDSA,ES256,RS256
-   OIDC_JWKS_CACHE_SECONDS=3600
-   OIDC_CLOCK_SKEW_SECONDS=60
+   OIDC_ALLOWED_DOMAINS=example.com
 
-By default, OIDC login only succeeds for existing enabled Mailu users. Set
-``OIDC_CREATE_USER=true`` to create a Mailu mailbox automatically when the
-provider returns a verified email address in an existing Mailu domain. Automatic
-creation respects ``Domain.max_users`` and can be restricted with
-``OIDC_ALLOWED_DOMAINS``.
+Then recreate the admin container (``docker compose up -d admin``). The login
+page now shows *Sign in with OpenID Connect*. Password sign-in stays available
+for accounts that are not in authentik, such as a break-glass administrator.
+
+If discovery is unavailable, set the endpoints explicitly:
+
+.. code-block:: text
+
+   OIDC_AUTHORIZATION_ENDPOINT=https://auth.example.com/application/o/authorize/
+   OIDC_TOKEN_ENDPOINT=https://auth.example.com/application/o/token/
+   OIDC_USERINFO_ENDPOINT=https://auth.example.com/application/o/userinfo/
+   OIDC_JWKS_URI=https://auth.example.com/application/o/mailu/jwks/
+
+The remaining settings are described in
+:ref:`openid_connect_authentication`.
+
+Part 2: mail clients
+--------------------
+
+Nothing extra needs configuring in authentik. Mailu's OAuth2 issuer is always
+enabled and is advertised through autoconfiguration (see
+``/.well-known/oauth-authorization-server`` and the AutoConfig documents).
+
+When a user adds their account in Thunderbird:
+
+1. Thunderbird reads Mailu's AutoConfig document and selects OAuth2.
+2. A browser window opens at ``https://mail.example.com/admin/oauth2/authorize``.
+3. The user is not signed in to Mailu yet, so Mailu shows its login page. The
+   user selects *Sign in with OpenID Connect* and signs in to authentik,
+   including MFA.
+4. authentik returns the user to Mailu, which resumes the authorization request
+   and shows the consent screen. The user selects the protocols the app may use
+   (IMAP, SMTP, POP3, SIEVE, ``offline_access``) and approves.
+5. Thunderbird receives a Mailu access token and refresh token, and uses
+   ``XOAUTH2`` for IMAP and SMTP from then on.
+
+Users can review and revoke authorized mail apps in the Mailu account
+settings. Changing a mailbox password, or deprovisioning the mailbox through
+SCIM, revokes them.
+
+For clients without OAuth2 support (most phone mail apps, scanners, scripts),
+users sign in to the Mailu web interface through authentik and create an
+**application token** under *Authentication tokens*. That token is used as the
+password. It does not pass through authentik's MFA, so restrict it with the
+token's allowed IP ranges where possible.
+
+Part 3: provisioning with SCIM
+------------------------------
+
+3.1 Mailu side
+~~~~~~~~~~~~~~
+
+SCIM is served at ``https://mail.example.com/api/scim/v2`` and needs the API
+to be enabled:
+
+.. code-block:: text
+
+   API=true
+   API_TOKEN=<long random value>
+
+The SCIM endpoint authenticates with ``API_TOKEN``, the same token that grants
+full access to the Mailu REST API. Generate a dedicated, long random value,
+store it only in authentik and ``mailu.env``, and rotate both together.
+
+3.2 User property mapping
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+authentik's default SCIM user mapping sends the authentik **username** as
+``userName``. Mailu needs ``userName`` to be the mailbox address. Create
+*Customization* → *Property Mappings* → *Create* → *SCIM Provider Mapping*:
+
+* Name: ``Mailu: SCIM user``
+* Expression:
+
+  .. code-block:: python
+
+     email = request.user.email.strip().lower()
+     if not email:
+         # Users without an address cannot have a mailbox.
+         raise SkipObject
+     name = request.user.name or email
+     given, _, family = name.partition(" ")
+     return {
+         "userName": email,
+         "displayName": name,
+         "name": {
+             "formatted": name,
+             "givenName": given,
+             "familyName": family or " ",
+         },
+         "emails": [{"value": email, "type": "work", "primary": True}],
+         "active": request.user.is_active,
+     }
+
+Use this mapping **instead of** *authentik default SCIM Mapping: User*, not in
+addition to it. authentik merges all selected mappings, and the default one
+would overwrite or add fields.
+
+3.3 Group property mapping
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A Mailu SCIM group is an alias. It needs the alias address in Mailu's group
+extension, which authentik's default group mapping does not send, so Mailu
+rejects it. Give each authentik group that should become an alias the
+attribute ``mailu_alias`` (for example ``mailu_alias: sales@example.com``), and
+create a second *SCIM Provider Mapping*:
+
+* Name: ``Mailu: SCIM group``
+* Expression:
+
+  .. code-block:: python
+
+     alias = (group.attributes.get("mailu_alias") or "").strip().lower()
+     if not alias:
+         # Only groups that name an alias address are provisioned.
+         raise SkipObject
+     return {
+         "schemas": [
+             "urn:ietf:params:scim:schemas:core:2.0:Group",
+             "https://mailu.io/schemas/scim/2.0/Group",
+         ],
+         "displayName": group.name,
+         "https://mailu.io/schemas/scim/2.0/Group": {
+             "aliasAddress": alias,
+         },
+     }
+
+Group members are sent by authentik itself. Mail to the alias goes to every
+member's mailbox. The alias address cannot be changed later: to move a group to
+a new address, delete and recreate the group.
+
+Existing Mailu aliases are not visible to SCIM. To hand an existing alias over
+to authentik, run ``flask mailu scim-group-adopt sales@example.com`` on the
+admin container before authentik first syncs that group.
+
+3.4 SCIM provider
+~~~~~~~~~~~~~~~~~
+
+*Applications* → *Providers* → *Create* → *SCIM Provider*:
+
+* Name: ``Mailu SCIM``
+* URL: ``https://mail.example.com/api/scim/v2``
+* Authentication mode: *Static token*. Token: the Mailu ``API_TOKEN``.
+* Compatibility mode: *Default*. Mailu supports PATCH, and authentik uses it
+  for group membership.
+* User property mappings: only ``Mailu: SCIM user``.
+* Group property mappings: only ``Mailu: SCIM group``.
+* Exclude service accounts: on.
+* Group filters: the groups that carry ``mailu_alias``. Without a filter,
+  authentik sends every group; groups without the attribute are skipped by
+  the mapping.
+
+Then open the ``Mailu`` application and set *Backchannel providers* to
+``Mailu SCIM``. The application's bindings decide which users are synced: if
+no users or groups are bound, authentik syncs **all** users, so bind the mail
+users group before the first sync.
+
+authentik syncs every hour and also on each user or group change. Run a sync
+from the provider page and check *Sync status* for errors.
+
+3.5 Removing users
+~~~~~~~~~~~~~~~~~~
+
+Prefer **deactivating** users in authentik. authentik sends ``active: false``,
+and Mailu disables the mailbox, which keeps its mail and blocks sign-in.
+
+**Deleting** a user in authentik, or removing them from the application's
+bindings, makes authentik send a SCIM ``DELETE``. Mailu then disables the
+mailbox, revokes its sessions, application tokens, OAuth2 grants and admin
+rights, and tombstones the SCIM identity. The mail stays on disk, but the
+address is reserved permanently: authentik cannot provision a mailbox with the
+same address again. If that happens by mistake, an administrator must clean
+up the mailbox in Mailu by hand.
+
+Checking the setup
+------------------
+
+1. Browser: open ``https://mail.example.com/sso/login`` and select *Sign in
+   with OpenID Connect*. A failed login shows *OpenID Connect login failed*;
+   the admin container log says why (``docker compose logs admin``), for
+   example ``email is not verified`` (see 1.1) or ``user does not exist``.
+2. Provisioning: create a test user in authentik with an address in a Mailu
+   domain and bind it to the application. The mailbox should appear in
+   Mailu within a minute. Deactivate it in authentik and check that Mailu
+   shows it as disabled.
+3. Mail client: add the test account in Thunderbird, choose OAuth2, sign in
+   through authentik and approve. Check that mail can be read and sent.
 
 Security notes
 --------------
 
-The login flow uses authorization-code login with state checking and PKCE. Mailu
-exchanges the code server-side, requires an ID token, validates that token
-against the provider JWKS, and checks signature, allowed algorithm, issuer,
-audience, expiry, issued-at time, optional not-before time, authorized party,
-and nonce. Mailu then calls the provider UserInfo endpoint with the returned
-access token and maps the configured email claim to a Mailu user.
-
-Use HTTPS for Mailu and the identity provider, keep client secrets out of source
-control, and keep ``OIDC_REQUIRE_EMAIL_VERIFIED=true`` unless your provider has a
-separate trusted email-verification policy.
-
-Operational notes
------------------
-
-Deployments can still place an external authentication proxy in front of Mailu
-as an additional access gate. Native OIDC support does not depend on that proxy
-being present.
+* Mailu validates authentik's ID tokens against its JWKS and checks the
+  signature, algorithm, issuer, audience, expiry, nonce and PKCE state. Keep
+  ``OIDC_REQUIRE_EMAIL_VERIFIED=true`` and make ``email_verified`` true only
+  for addresses that users cannot change themselves.
+* Keep at least one Mailu administrator with a password so that you can still
+  sign in if authentik is unavailable.
+* Mailu applies its own required actions after an authentik login, such as
+  mandatory passkey enrollment, in the same way as after a password login.
