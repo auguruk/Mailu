@@ -15,6 +15,8 @@ def env_setup():
     os.environ.setdefault('RATELIMIT_STORAGE_URL', 'memory://')
     os.environ.setdefault('SQLALCHEMY_DATABASE_URI', 'sqlite:///:memory:')
     os.environ.setdefault('API_TOKEN', 'not-empty')
+    # SCIM tests manage every domain unless a test narrows the scope.
+    os.environ.setdefault('SCIM_DOMAINS', '*')
     os.environ.setdefault('SECRET_KEY', 'test-secret')
     yield
 

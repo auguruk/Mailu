@@ -81,6 +81,8 @@ DEFAULT_CONFIG = {
     'AUTH_REQUIRE_TOKENS': True,
     'API': False,
     'API_TOKEN': None,
+    # Domains the SCIM API may manage (comma-separated, "*" for all); see mailu.scim_scope.
+    'SCIM_DOMAINS': '',
     'FULL_TEXT_SEARCH': 'en',
     'FULL_TEXT_SEARCH_ATTACHMENTS': False,
     'LOG_LEVEL': 'INFO',
@@ -235,6 +237,7 @@ class ConfigManager:
         self.config['OIDC_JWT_ALGORITHMS'] = set([s for s in self.config['OIDC_JWT_ALGORITHMS'].replace(' ', '').split(',') if s])
         self.config['OIDC_JWKS_CACHE_SECONDS'] = int(self.config['OIDC_JWKS_CACHE_SECONDS'])
         self.config['OIDC_CLOCK_SKEW_SECONDS'] = int(self.config['OIDC_CLOCK_SKEW_SECONDS'])
+        self.config['SCIM_DOMAINS'] = set([s for s in str(self.config['SCIM_DOMAINS'] or '').lower().replace(' ', '').split(',') if s])
         hostnames = [host.strip() for host in self.config['HOSTNAMES'].split(',')]
         self.config['HOSTNAMES'] = ','.join(hostnames)
         self.config['HOSTNAME'] = hostnames[0]
