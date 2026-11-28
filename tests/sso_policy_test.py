@@ -412,3 +412,43 @@ def test_scim_never_manages_listed_addresses(app, required):
     with app.test_request_context():
         assert not scim_scope.address_in_scope(required.email)
         assert scim_scope.address_in_scope('other@example.com')
+
+
+# A domain's passkey enrollment requirement does not apply to SSO mailboxes.
+
+def test_sso_mailboxes_are_not_asked_to_enroll_a_passkey(app, client, required):
+    domain = models.db.session.get(models.Domain, 'example.com')
+    domain.passkey_require_enrollment = True
+    required.passkey_enroll_next_login = True
+    models.db.session.commit()
+    assert auth_flow.user_required_actions(required) == []
+    rv = oidc_sign_in(client)
+    assert urlparse(rv.headers['Location']).path not in ('/admin/user/passkey-required', '/sso/pw_change')
+    # Outside the SSO domains, the domain requirement still applies.
+    app.config['OIDC_REQUIRED_DOMAINS'] = set()
+    assert auth_flow.user_required_actions(required) == ['passkey_enrollment']
+
+
+def test_a_queued_passkey_enrollment_is_dropped_for_sso_mailboxes(app, client, required):
+    domain = models.db.session.get(models.Domain, 'example.com')
+    domain.passkey_require_enrollment = True
+    models.db.session.commit()
+    oidc_sign_in(client)
+    with client.session_transaction() as session:
+        session[auth_flow.SESSION_ACTIONS] = ['passkey_enrollment']
+        session[auth_flow.SESSION_DESTINATION] = 'http://localhost/admin/user/settings'
+    rv = client.get('/admin/user/passkey-required')
+    assert rv.status_code == 302
+    assert urlparse(rv.headers['Location']).path == '/admin/user/settings'
+    with client.session_transaction() as session:
+        assert auth_flow.SESSION_ACTIONS not in session
+
+
+def test_break_glass_admins_still_enroll_when_the_domain_requires_it(app, required):
+    domain = models.db.session.get(models.Domain, 'example.com')
+    domain.passkey_require_enrollment = True
+    required.global_admin = True
+    models.db.session.commit()
+    app.config['OIDC_BREAK_GLASS'] = {required.email}
+    with app.test_request_context():
+        assert auth_flow.user_required_actions(required) == ['passkey_enrollment']
