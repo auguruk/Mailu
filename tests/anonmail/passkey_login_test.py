@@ -189,6 +189,7 @@ def test_forced_password_reset_menu_offers_logout(client, user):
 def test_passkey_create_page_is_allowed_during_required_action(client, user, action):
     with client.session_transaction() as session:
         session['_user_id'] = user.email
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
         session['required_actions'] = [action]
 
@@ -201,6 +202,7 @@ def test_passkey_create_page_is_allowed_during_required_action(client, user, act
 def test_manage_passkeys_page_has_a_create_action_and_generic_sidebar_link(client, user):
     with client.session_transaction() as session:
         session['_user_id'] = user.email
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
 
     response = client.get('/admin/user/passkeys')
@@ -232,6 +234,7 @@ def test_manage_passkeys_page_shows_creation_and_authenticator_details(client, u
     models.db.session.commit()
     with client.session_transaction() as session:
         session['_user_id'] = user.email
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
 
     response = client.get('/admin/user/passkeys')
@@ -261,6 +264,7 @@ def test_global_admin_can_open_target_users_passkey_routes(client, user):
     models.db.session.commit()
     with client.session_transaction() as session:
         session['_user_id'] = admin.email
+        session['_auth_generation'] = admin.auth_generation
         session['_fresh'] = True
 
     listing = client.get(f'/admin/user/passkeys/{user.email}')
@@ -279,6 +283,7 @@ def test_user_edit_enrollment_link_is_copyable_not_clickable(client, user):
     models.db.session.commit()
     with client.session_transaction() as session:
         session['_user_id'] = admin.email
+        session['_auth_generation'] = admin.auth_generation
         session['_fresh'] = True
         session['new_account_setup_url'] = 'https://mail.example/sso/account/setup/one-time-token'
         session['new_account_setup_expires_at'] = datetime.now(timezone.utc)
@@ -299,6 +304,7 @@ def test_user_cannot_open_another_users_passkey_page(client, user):
     models.db.session.commit()
     with client.session_transaction() as session:
         session['_user_id'] = other.email
+        session['_auth_generation'] = other.auth_generation
         session['_fresh'] = True
 
     response = client.get(f'/admin/user/passkeys/{user.email}')
@@ -311,6 +317,7 @@ def test_domain_passkey_policy_renders_in_its_own_card(client, user):
     models.db.session.commit()
     with client.session_transaction() as session:
         session['_user_id'] = user.email
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
 
     response = client.get('/admin/domain/create')
@@ -340,6 +347,7 @@ def test_user_list_shows_total_passkey_count(client, user):
     models.db.session.commit()
     with client.session_transaction() as session:
         session['_user_id'] = user.email
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
 
     response = client.get(f'/admin/user/list/{user.domain.name}')
@@ -372,6 +380,7 @@ def test_registration_accepts_webauthn_string_enum_values(client, user, monkeypa
     ))
     with client.session_transaction() as session:
         session['_user_id'] = user.email
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
         session['passkey_registration_challenge'] = bytes_to_base64url(b'test-challenge')
         session['passkey_registration_user'] = user.email

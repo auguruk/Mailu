@@ -184,6 +184,7 @@ def test_quarantine_list_and_release_use_message_uuid(app, client, tmp_path, mon
                                      {'recipients': [admin.email], 'subject': 'delete'})
         with client.session_transaction() as session:
             session['_user_id'] = admin.get_id()
+            session['_auth_generation'] = admin.auth_generation
             session['_fresh'] = True
 
         prefix = app.config['WEB_ADMIN']
@@ -279,6 +280,7 @@ def test_quarantine_release_reinjects_external_recipient(app, client, tmp_path, 
         )
         with client.session_transaction() as session:
             session['_user_id'] = admin.get_id()
+            session['_auth_generation'] = admin.auth_generation
             session['_fresh'] = True
 
     page = client.get(f"{app.config['WEB_ADMIN']}/quarantine/{message_id}/release")
@@ -339,6 +341,7 @@ def test_quarantine_flush_only_deletes_messages_visible_to_user(app, client, tmp
                                     {'recipients': ['other@other.example'], 'subject': 'other'})
         with client.session_transaction() as session:
             session['_user_id'] = user.get_id()
+            session['_auth_generation'] = user.auth_generation
             session['_fresh'] = True
 
         prefix = app.config['WEB_ADMIN']

@@ -43,7 +43,11 @@ def client(app):
 @pytest.fixture
 def create_user_and_token(app):
     def _create(email='test1@example.com', token_str=None):
-        user = models.User(localpart=email.split('@', 1)[0], domain_name=email.split('@',1)[1])
+        domain_name = email.split('@', 1)[1]
+        if models.db.session.get(models.Domain, domain_name) is None:
+            # Foreign keys are enforced, so the domain must exist.
+            models.db.session.add(models.Domain(name=domain_name))
+        user = models.User(localpart=email.split('@', 1)[0], domain_name=domain_name)
         user.set_password('password')
         models.db.session.add(user)
         models.db.session.commit()

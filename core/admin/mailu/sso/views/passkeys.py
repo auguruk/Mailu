@@ -502,7 +502,8 @@ def passkey_authenticate():
     destination = flask.session.pop('passkey_login_destination', None)
     signin.clear()
     flask.session.regenerate()
-    flask_login.login_user(credential.user)
+    if not utils.login_user(credential.user):
+        return flask.jsonify(error=_('Passkey sign-in failed.')), 403
     response = signin.remember_preference(
         flask.jsonify(redirect=destination or flask.current_app.config['WEB_ADMIN']),
         destination or flask.current_app.config['WEB_ADMIN'],

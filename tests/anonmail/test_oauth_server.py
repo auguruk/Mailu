@@ -25,6 +25,7 @@ def csrf_token(response):
 def sign_in_test_user(client, user):
     with client.session_transaction() as session:
         session['_user_id'] = user.email
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
 
 
