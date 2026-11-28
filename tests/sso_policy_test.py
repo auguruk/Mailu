@@ -229,3 +229,17 @@ def test_policy_is_inactive_without_oidc(app, required):
     app.config['OIDC_ENABLED'] = False
     with app.test_request_context():
         assert not sso_policy.sso_required(required)
+
+
+def test_unreachable_provider_shows_an_error_instead_of_a_500(app, client, monkeypatch):
+    configure_oidc(app)
+    app.config['OIDC_DISCOVERY_URL'] = 'https://idp.example.test/.well-known/openid-configuration'
+    app.config['OIDC_AUTHORIZATION_ENDPOINT'] = ''
+
+    def not_found(*args, **kwargs):
+        raise oidc.requests.HTTPError('404 Client Error: Not Found')
+
+    monkeypatch.setattr(oidc.requests, 'get', not_found)
+    rv = client.get('/sso/oidc/login')
+    assert rv.status_code == 302
+    assert rv.headers['Location'].endswith('/sso/login')

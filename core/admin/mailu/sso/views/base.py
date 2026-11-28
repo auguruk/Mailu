@@ -125,7 +125,12 @@ def login(target):
 def oidc_login():
     if not oidc.enabled():
         flask.abort(404)
-    return flask.redirect(oidc.authorize_url())
+    try:
+        return flask.redirect(oidc.authorize_url())
+    except Exception:
+        # For example the provider's discovery document cannot be fetched.
+        flask.current_app.logger.exception('OIDC login failed: cannot start the authorization request')
+        return oidc.login_failed(_('Single sign-on is unavailable. Try again later.'))
 
 @sso.route('/oidc/callback', methods=['GET'])
 def oidc_callback():
