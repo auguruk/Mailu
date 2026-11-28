@@ -98,6 +98,7 @@ class TestDomainStorageQuota:
 
             with client.session_transaction() as session:
                 session['_user_id'] = admin.email
+                session['_auth_generation'] = admin.auth_generation
                 session['_fresh'] = True
 
             path = app.config['WEB_ADMIN'] + '/domain/edit/example.com'

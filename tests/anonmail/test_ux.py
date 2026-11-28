@@ -22,6 +22,7 @@ def users(app, client):
 def authenticate(client, user):
     with client.session_transaction() as session:
         session['_user_id'] = user.email
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
 
 def password_login(client, path='/sso/login', **data):
