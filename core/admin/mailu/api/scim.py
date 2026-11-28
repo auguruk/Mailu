@@ -1607,7 +1607,7 @@ def authorize():
     if flask.request.method == 'OPTIONS':
         return None
 
-    @common.api_token_authorization
+    @common.scim_token_authorization
     def _authorized():
         return None
 
@@ -1642,7 +1642,7 @@ def service_provider_config():
         'authenticationSchemes': [{
             'type': 'oauthbearertoken',
             'name': 'Bearer',
-            'description': 'Mailu API_TOKEN bearer authentication',
+            'description': 'Mailu SCIM_TOKEN bearer authentication',
             'primary': True,
         }],
         'meta': {'resourceType': 'ServiceProviderConfig'},

@@ -19,22 +19,43 @@ def fqdn_in_use(name):
         sqlalchemy.select(sqlalchemy.exists().where(names.c.name == name))
     )
 
+def _bearer_token_authorization(expected_token, label):
+    """Decorator factory: require ``Authorization: Bearer <token>``.
+
+    ``expected_token`` is called on each request and returns the token, so
+    that each API checks only its own credential.
+    """
+    def decorator(func):
+        @wraps(func)
+        def decorated_function(*args, **kwds):
+            client_ip = flask.request.headers.get('X-Real-IP', flask.request.remote_addr)
+            if utils.limiter.should_rate_limit_ip(client_ip):
+                abort(429, 'Too many attempts from your IP (rate-limit)' )
+            if not request.headers.get('Authorization'):
+                abort(401, 'A valid Authorization header is mandatory')
+            token = expected_token() or ''
+            supplied = request.headers.get('Authorization').removeprefix('Bearer ')
+            if len(token) < 4 or not hmac.compare_digest(supplied.encode(), token.encode()):
+                utils.limiter.rate_limit_ip(client_ip)
+                flask.current_app.logger.warning(f'Invalid {label} provided by {client_ip}.')
+                abort(403, f'Invalid {label}')
+            flask.current_app.logger.info(f'Valid {label} provided by {client_ip}.')
+            return func(*args, **kwds)
+        return decorated_function
+    return decorator
+
+
+def scim_token():
+    """The SCIM API's token: SCIM_TOKEN, or API_TOKEN when it is unset."""
+    return flask.current_app.config.get('SCIM_TOKEN') or v1.api_token
+
+
 """ Decorator for validating api token for authentication """
-def api_token_authorization(func):
-    @wraps(func)
-    def decorated_function(*args, **kwds):
-        client_ip = flask.request.headers.get('X-Real-IP', flask.request.remote_addr)
-        if utils.limiter.should_rate_limit_ip(client_ip):
-            abort(429, 'Too many attempts from your IP (rate-limit)' )
-        if not request.headers.get('Authorization'):
-            abort(401, 'A valid Authorization header is mandatory')
-        if len(v1.api_token) < 4 or not hmac.compare_digest(request.headers.get('Authorization').removeprefix('Bearer '), v1.api_token):
-            utils.limiter.rate_limit_ip(client_ip)
-            flask.current_app.logger.warning(f'Invalid API token provided by {client_ip}.')
-            abort(403, 'Invalid API token')
-        flask.current_app.logger.info(f'Valid API token provided by {client_ip}.')
-        return func(*args, **kwds)
-    return decorated_function
+api_token_authorization = _bearer_token_authorization(lambda: v1.api_token, 'API token')
+
+""" Decorator for the SCIM API, which never accepts the REST API's token once
+SCIM_TOKEN is set, and whose token never opens the REST API. """
+scim_token_authorization = _bearer_token_authorization(scim_token, 'SCIM token')
 
 
 def user_token_authorization(func):

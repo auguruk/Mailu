@@ -23,7 +23,7 @@ How the pieces fit together
                        ──▶ authentik login (+MFA) ──▶ back to the Mailu consent screen
                        ◀── Mailu access + refresh token ── IMAP/SMTP use XOAUTH2/OAUTHBEARER
 
-   Provisioning        authentik SCIM provider ──Bearer API_TOKEN──▶ Mailu /api/scim/v2
+   Provisioning        authentik SCIM provider ──Bearer SCIM_TOKEN─▶ Mailu /api/scim/v2
 
 authentik is the identity provider for browser sign-in only. Mailu remains the
 OAuth2 authorization server for mail protocols: mail clients receive tokens
@@ -246,7 +246,7 @@ to be enabled:
 .. code-block:: text
 
    API=true
-   API_TOKEN=<long random value>
+   SCIM_TOKEN=<long random value>
    # Optional: defaults to OIDC_REQUIRED_DOMAINS.
    SCIM_DOMAINS=example.com
 
@@ -255,9 +255,12 @@ that is unset, ``OIDC_REQUIRED_DOMAINS``). Everything else, including
 break-glass accounts, is invisible to authentik, so a misconfigured provider
 cannot disable or delete it.
 
-The SCIM endpoint authenticates with ``API_TOKEN``, the same token that grants
-full access to the Mailu REST API. Generate a dedicated, long random value,
-store it only in authentik and ``mailu.env``, and rotate both together.
+The SCIM endpoint authenticates with ``SCIM_TOKEN``, which opens nothing
+else: if authentik's copy leaks, it cannot be used on the Mailu REST API.
+Generate a long random value that differs from ``API_TOKEN``, store it only
+in authentik and ``mailu.env``, and rotate both together. Without
+``SCIM_TOKEN``, SCIM falls back to ``API_TOKEN``, which grants full
+administrator access, and Mailu logs a warning at startup.
 
 3.2 User property mapping
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -337,7 +340,7 @@ admin container before authentik first syncs that group.
 
 * Name: ``Mailu SCIM``
 * URL: ``https://mail.example.com/api/scim/v2``
-* Authentication mode: *Static token*. Token: the Mailu ``API_TOKEN``.
+* Authentication mode: *Static token*. Token: the Mailu ``SCIM_TOKEN``.
 * Compatibility mode: *Default*. Mailu supports PATCH, and authentik uses it
   for group membership.
 * User property mappings: only ``Mailu: SCIM user``.
@@ -351,7 +354,7 @@ admin container before authentik first syncs that group.
   administrator who was not in the mail users group. Turn discovery on only
   after checking that every authentik user whose email matches a Mailu
   mailbox is bound to the application.
-* Token: the Mailu ``API_TOKEN``. authentik stores it in the provider; an
+* Token: the Mailu ``SCIM_TOKEN``. authentik stores it in the provider; an
   empty token makes every request fail with *Failed to send request*.
 * Verify certificates: on, with a publicly trusted certificate on Mailu.
   Turn it off only for a test instance with a self-signed certificate.

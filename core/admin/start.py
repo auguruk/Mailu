@@ -23,6 +23,7 @@ admin_secrets = {
         "RECAPTCHA_PRIVATE_KEY", "RECAPTCHA_PRIVATE_KEY_FILE",
         "API_TOKEN", "API_TOKEN_FILE",
         "OIDC_CLIENT_SECRET", "OIDC_CLIENT_SECRET_FILE",
+        "SCIM_TOKEN", "SCIM_TOKEN_FILE",
     )
     if name in os.environ
 }
