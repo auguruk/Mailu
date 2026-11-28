@@ -27,6 +27,7 @@ import dns.resolver
 import dns.exception
 
 from flask import current_app as app
+from sqlalchemy import event
 from sqlalchemy.dialects import mysql
 from sqlalchemy.ext import declarative
 from sqlalchemy.ext.hybrid import hybrid_property
