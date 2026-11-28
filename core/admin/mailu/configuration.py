@@ -146,7 +146,9 @@ class ConfigManager:
     DB_TEMPLATES = {
         'sqlite': 'sqlite:////{SQLITE_DATABASE_FILE}?timeout=30',
         'postgresql': 'postgresql+psycopg://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
-        'mysql': 'mysql+mysqlconnector://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
+        # The image provides the MariaDB connector (requirements-prod.txt) and
+        # mysqlclient, not mysql-connector-python.
+        'mysql': 'mariadb+mariadbconnector://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
     }
 
     def __init__(self):
@@ -209,6 +211,9 @@ class ConfigManager:
         for bare in ('postgresql://', 'postgres://'):
             if uri.startswith(bare):
                 self.config['SQLALCHEMY_DATABASE_URI'] = 'postgresql+psycopg://' + uri[len(bare):]
+        # mysql-connector-python is not installed; older settings may still name it.
+        if uri.startswith('mysql+mysqlconnector://'):
+            self.config['SQLALCHEMY_DATABASE_URI'] = 'mariadb+mariadbconnector://' + uri[len('mysql+mysqlconnector://'):]
 
         database_scheme = (
             self.config['SQLALCHEMY_DATABASE_URI']

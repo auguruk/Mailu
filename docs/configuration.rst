@@ -436,7 +436,7 @@ to be stored and SQLite is deemed both sufficient, simpler and more reliable ove
 
 For PostgreSQL use driver postgresql (``SQLALCHEMY_DATABASE_URI=postgresql://mailu:mailu_secret_password@database/mailu``).
 
-For MariaDB/MySQL use driver mysql+mysqlconnector (``SQLALCHEMY_DATABASE_URI= mysql+mysqlconnector://mailu:mailu_secret_password@database/mailu``).
+For MariaDB/MySQL use the MariaDB connector (``SQLALCHEMY_DATABASE_URI=mariadb+mariadbconnector://mailu:mailu_secret_password@database/mailu``). URLs naming ``mysql+mysqlconnector``, which the images do not include, are switched to it automatically.
 Mailu automatically uses ``READ COMMITTED`` transaction isolation for the admin service's MariaDB/MySQL connection.
 When binary logging is active, its ``binlog_format`` must be ``ROW`` or ``MIXED``;
 Mailu rejects admin connections using ``STATEMENT`` because ``READ COMMITTED`` InnoDB writes cannot be logged safely in that format.

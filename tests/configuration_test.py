@@ -17,7 +17,7 @@ def _configured_app(monkeypatch, database_uri, engine_options=None):
 @pytest.mark.parametrize(
     'database_uri',
     [
-        'mysql+mysqlconnector://mailu:secret@database/mailu',
+        'mysql+mysqldb://mailu:secret@database/mailu',
         'mariadb+mariadbconnector://mailu:secret@database/mailu',
     ],
 )
@@ -106,7 +106,7 @@ def test_generated_mysql_database_uri_uses_read_committed(
     configuration.ConfigManager().init_app(app)
 
     assert app.config['SQLALCHEMY_DATABASE_URI'].startswith(
-        'mysql+mysqlconnector://',
+        'mariadb+mariadbconnector://',
     )
     assert app.config['SQLALCHEMY_ENGINE_OPTIONS'] == {
         'isolation_level': 'READ COMMITTED',
@@ -183,3 +183,10 @@ def test_postgresql_flavor_uses_psycopg(monkeypatch):
     config = configuration.ConfigManager()
     config.init_app(flask.Flask(__name__))
     assert config.config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql+psycopg://mailu:pw@db/mailu')
+
+
+def test_mysql_connector_urls_use_the_installed_mariadb_driver(monkeypatch):
+    monkeypatch.setenv('SQLALCHEMY_DATABASE_URI', 'mysql+mysqlconnector://mailu:pw@db/mailu')
+    config = configuration.ConfigManager()
+    config.init_app(flask.Flask(__name__))
+    assert config.config['SQLALCHEMY_DATABASE_URI'] == 'mariadb+mariadbconnector://mailu:pw@db/mailu'
