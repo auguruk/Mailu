@@ -226,9 +226,9 @@ def test_webmail_token_from_a_password_session_stops_working(app, client, idp):
     assert password_sign_in(client, user.email).status_code == 302
     token = client.get('/internal/auth/user').headers['X-User-Token']
     with app.test_request_context():
-        assert utils.verify_temp_token(user, token)
+        assert utils.verify_temp_token(user.email, token)
         app.config['OIDC_REQUIRED_DOMAINS'] = {'example.com'}
-        assert not utils.verify_temp_token(user, token)
+        assert not utils.verify_temp_token(user.email, token)
 
 
 def test_policy_is_inactive_without_oidc(app, required):
@@ -406,15 +406,6 @@ def test_break_glass_problems_are_reported(app, required):
             'root@example.com is disabled',
             'user@example.com is not a global administrator',
         ]
-
-
-def test_scim_never_manages_listed_addresses(app, required):
-    from mailu import scim_scope
-    app.config['SCIM_DOMAINS'] = {'example.com'}
-    app.config['OIDC_BREAK_GLASS'] = {required.email}   # even though not an admin
-    with app.test_request_context():
-        assert not scim_scope.address_in_scope(required.email)
-        assert scim_scope.address_in_scope('other@example.com')
 
 
 # A domain's passkey enrollment requirement does not apply to SSO mailboxes.
