@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512
 from flask import current_app as app
 from flask_babel import lazy_gettext as _
 
-from mailu import models
+from mailu import auth_flow, models
 
 
 JWT_ALGORITHMS = {
@@ -421,4 +421,7 @@ def handle_callback():
         return login_failed(_('OpenID Connect login failed'))
 
     destination = flask.session.pop('oidc_destination', None) or app.config['WEB_ADMIN']
+    if actions := auth_flow.user_required_actions(user):
+        auth_flow.require_actions(flask.session, actions, destination)
+        destination = flask.url_for(auth_flow.ACTION_ENDPOINTS[actions[0]])
     return flask.redirect(destination)

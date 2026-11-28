@@ -34,6 +34,14 @@ STATUSES = {
         "pop3": "-ERR [LOGIN-DELAY] Retry later",
         "sieve": "AuthFailed"
     }),
+    "temporary": ("Temporary authentication failure", {
+        "imap": "UNAVAILABLE",
+        "smtp": "454 4.7.0",
+        "submission": "454 4.7.0",
+        "lmtp": "454 4.7.0",
+        "pop3": "-ERR [SYS/TEMP] Temporary authentication failure",
+        "sieve": "AuthFailed"
+    }),
 }
 
 WEBMAIL_PORTS = ['14190', '10143', '10025']
@@ -56,6 +64,9 @@ def check_credentials(user, password, ip, protocol=None, auth_port=None, source_
                 else:
                     app.logger.info(f'Login attempt for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}: failed: badip: token-{token.id}: {token.comment or ""!r}')
                     return False # we can return directly here since the token is valid
+        # an app-token-shaped secret that matched no token is a failure; do not fall
+        # through to the (expensive, rate-limit-exempt) password check
+        return False
     if user.check_password(password):
         if app.config['AUTH_REQUIRE_TOKENS'] and not protocol in ['web', 'sso']:
             app.logger.info(f'Login attempt for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}: failed: password ok, but a token is required')
@@ -105,14 +116,10 @@ def handle_authentication(headers):
             password = urllib.parse.unquote(headers["Auth-Pass"])
             ip = urllib.parse.unquote(headers["Client-Ip"])
         except:
-            app.logger.warn(f'Received undecodable user/password from front: {headers.get("Auth-User", "")!r}')
+            app.logger.warning(f'Received undecodable user/password from front: {headers.get("Auth-User", "")!r}')
         else:
             try:
-                user = models.User.query.get(user_email) if '@' in user_email else None
-            except sqlalchemy.exc.StatementError as exc:
-                exc = str(exc).split('\n', 1)[0]
-                app.logger.warn(f'Invalid user {user_email!r}: {exc}')
-            else:
+                user = models.db.session.get(models.User, user_email) if '@' in user_email else None
                 is_valid_user = user is not None
                 ip = urllib.parse.unquote(headers["Client-Ip"])
                 if check_credentials(user, password, ip, protocol, headers["Auth-Port"], headers['Client-Port'], user_email):
@@ -124,6 +131,22 @@ def handle_authentication(headers):
                         "Auth-User-Exists": is_valid_user,
                         "Auth-Port": port
                     }
+            except sqlalchemy.exc.OperationalError as exc:
+                app.logger.warning(f'Temporary authentication failure for {user_email!r}: {exc}')
+                try:
+                    models.db.session.remove()
+                except sqlalchemy.exc.SQLAlchemyError:
+                    app.logger.exception('Failed to reset the database session after an authentication error')
+                status, code = get_status(protocol, "temporary")
+                return {
+                    "Auth-Status": status,
+                    "Auth-Error-Code": code,
+                    "Auth-User": user_email,
+                    "Auth-Wait": 0
+                }
+            except sqlalchemy.exc.StatementError as exc:
+                exc = str(exc).split('\n', 1)[0]
+                app.logger.warning(f'Invalid user {user_email!r}: {exc}')
         status, code = get_status(protocol, "authentication")
         return {
             "Auth-Status": status,
@@ -153,7 +176,9 @@ def get_server(protocol, authenticated=False):
         else:
             hostname, port = app.config['SMTP_ADDRESS'], 25
     elif protocol == 'submission':
-        hostname, port = app.config['SMTP_ADDRESS'], 10025
+        # Dovecot on the IMAP service owns the mailbox storage and handles
+        # BURL/URLAUTH before relaying the message to Postfix.
+        hostname, port = app.config['IMAP_ADDRESS'], 2587
     elif protocol == 'lmtp':
         hostname, port = app.config['IMAP_ADDRESS'], 2525
     elif protocol == 'sieve':
