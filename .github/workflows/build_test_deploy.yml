@@ -575,14 +575,14 @@ jobs:
             -w /app \
             -e PYTHONDONTWRITEBYTECODE=1 \
             "$ADMIN_IMAGE" \
-            sh -c "pip install --no-cache-dir pytest && python -m pytest -v -p no:cacheprovider tests/anonmail tests/address_registry_test.py tests/auth_generation_model_test.py tests/configuration_test.py tests/config_import_reconcile_test.py tests/session_authority_test.py tests/scim_group_adopt_test.py tests/scim_identity_model_test.py tests/scim_identity_test.py tests/scim_managed_alias_surface_test.py tests/scim_test.py"
+            sh -c "pip install --no-cache-dir pytest && python -m pytest -v -p no:cacheprovider tests/anonmail tests/address_registry_test.py tests/auth_generation_model_test.py tests/configuration_test.py tests/database_engine_test.py tests/integrity_error_test.py tests/config_import_reconcile_test.py tests/session_authority_test.py tests/scim_group_adopt_test.py tests/scim_identity_model_test.py tests/scim_identity_test.py tests/scim_managed_alias_surface_test.py tests/scim_test.py"
       - name: Run PostgreSQL populated migration tests
         run: |
           docker run --rm --network host \
             -v ${{ github.workspace }}/tests:/app/tests:ro \
             -w /app \
             -e PYTHONDONTWRITEBYTECODE=1 \
-            -e SQLALCHEMY_DATABASE_URI=postgresql://mailu:mailu-test-password@127.0.0.1:5432/mailu_scim_test \
+            -e SQLALCHEMY_DATABASE_URI=postgresql+pg8000://mailu:mailu-test-password@127.0.0.1:5432/mailu_scim_test \
             -e MAILU_NATIVE_MIGRATION_TEST=1 \
             -e REDIS_ADDRESS=localhost \
             -e MEMORY_SESSIONS=true \
@@ -597,7 +597,7 @@ jobs:
             -v ${{ github.workspace }}/tests:/app/tests:ro \
             -w /app \
             -e PYTHONDONTWRITEBYTECODE=1 \
-            -e SQLALCHEMY_DATABASE_URI=postgresql://mailu:mailu-test-password@127.0.0.1:5432/mailu_scim_test \
+            -e SQLALCHEMY_DATABASE_URI=postgresql+pg8000://mailu:mailu-test-password@127.0.0.1:5432/mailu_scim_test \
             -e REDIS_ADDRESS=localhost \
             -e MEMORY_SESSIONS=true \
             -e RATELIMIT_STORAGE_URL=memory:// \
@@ -605,13 +605,13 @@ jobs:
             -e SECRET_KEY=test-secret \
             ghcr.io/${{ steps.string.outputs.lowercase }}/admin:${{ inputs.mailu_version }}-build \
             sh -c "pip install --no-cache-dir pytest && python -m pytest -v -p no:cacheprovider tests/address_registry_test.py tests/auth_generation_model_test.py tests/config_import_reconcile_test.py tests/session_authority_test.py tests/scim_group_adopt_test.py tests/scim_identity_model_test.py tests/scim_identity_test.py tests/scim_managed_alias_surface_test.py tests/scim_test.py"
-      - name: Run MariaDB populated migration tests with mysqlconnector
+      - name: Run MariaDB populated migration tests with the mysql dialect
         run: |
           docker run --rm --network host \
             -v ${{ github.workspace }}/tests:/app/tests:ro \
             -w /app \
             -e PYTHONDONTWRITEBYTECODE=1 \
-            -e SQLALCHEMY_DATABASE_URI=mysql+mysqlconnector://mailu:mailu-test-password@127.0.0.1:3306/mailu_scim_test \
+            -e SQLALCHEMY_DATABASE_URI=mysql+pymysql://mailu:mailu-test-password@127.0.0.1:3306/mailu_scim_test \
             -e MAILU_NATIVE_MIGRATION_TEST=1 \
             -e REDIS_ADDRESS=localhost \
             -e MEMORY_SESSIONS=true \
@@ -620,13 +620,13 @@ jobs:
             -e SECRET_KEY=test-secret \
             ghcr.io/${{ steps.string.outputs.lowercase }}/admin:${{ inputs.mailu_version }}-build \
             sh -c "pip install --no-cache-dir pytest && python -m pytest -v -p no:cacheprovider tests/scim_native_migration_test.py"
-      - name: Run MariaDB graph tests with mysqlconnector
+      - name: Run MariaDB graph tests with the mysql dialect
         run: |
           docker run --rm --network host \
             -v ${{ github.workspace }}/tests:/app/tests:ro \
             -w /app \
             -e PYTHONDONTWRITEBYTECODE=1 \
-            -e SQLALCHEMY_DATABASE_URI=mysql+mysqlconnector://mailu:mailu-test-password@127.0.0.1:3306/mailu_scim_test \
+            -e SQLALCHEMY_DATABASE_URI=mysql+pymysql://mailu:mailu-test-password@127.0.0.1:3306/mailu_scim_test \
             -e REDIS_ADDRESS=localhost \
             -e MEMORY_SESSIONS=true \
             -e RATELIMIT_STORAGE_URL=memory:// \
@@ -634,13 +634,13 @@ jobs:
             -e SECRET_KEY=test-secret \
             ghcr.io/${{ steps.string.outputs.lowercase }}/admin:${{ inputs.mailu_version }}-build \
             sh -c "pip install --no-cache-dir pytest && python -m pytest -v -p no:cacheprovider tests/scim_identity_model_test.py tests/scim_group_adopt_test.py tests/scim_test.py -k 'mysql_ or graph_validation_probe or graph_batch or graph_replace_rolls_back_after_staging or cycle_full_scan or group_mutation_post_commit or routing_committed_before_graph_lock or alias_update_losing_adoption_lock_is_rejected'"
-      - name: Run MariaDB populated migration tests with mariadbconnector
+      - name: Run MariaDB populated migration tests with the mariadb dialect
         run: |
           docker run --rm --network host \
             -v ${{ github.workspace }}/tests:/app/tests:ro \
             -w /app \
             -e PYTHONDONTWRITEBYTECODE=1 \
-            -e SQLALCHEMY_DATABASE_URI=mariadb+mariadbconnector://mailu:mailu-test-password@127.0.0.1:3306/mailu_scim_test \
+            -e SQLALCHEMY_DATABASE_URI=mariadb+pymysql://mailu:mailu-test-password@127.0.0.1:3306/mailu_scim_test \
             -e MAILU_NATIVE_MIGRATION_TEST=1 \
             -e REDIS_ADDRESS=localhost \
             -e MEMORY_SESSIONS=true \
@@ -649,13 +649,13 @@ jobs:
             -e SECRET_KEY=test-secret \
             ghcr.io/${{ steps.string.outputs.lowercase }}/admin:${{ inputs.mailu_version }}-build \
             sh -c "pip install --no-cache-dir pytest && python -m pytest -v -p no:cacheprovider tests/scim_native_migration_test.py"
-      - name: Run MariaDB graph tests with mariadbconnector
+      - name: Run MariaDB graph tests with the mariadb dialect
         run: |
           docker run --rm --network host \
             -v ${{ github.workspace }}/tests:/app/tests:ro \
             -w /app \
             -e PYTHONDONTWRITEBYTECODE=1 \
-            -e SQLALCHEMY_DATABASE_URI=mariadb+mariadbconnector://mailu:mailu-test-password@127.0.0.1:3306/mailu_scim_test \
+            -e SQLALCHEMY_DATABASE_URI=mariadb+pymysql://mailu:mailu-test-password@127.0.0.1:3306/mailu_scim_test \
             -e REDIS_ADDRESS=localhost \
             -e MEMORY_SESSIONS=true \
             -e RATELIMIT_STORAGE_URL=memory:// \

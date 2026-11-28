@@ -1,3 +1,5 @@
+import ssl
+
 import flask
 import pytest
 
@@ -45,7 +47,7 @@ def test_mysql_engine_uses_read_committed_and_preserves_options(
     'database_uri',
     [
         'sqlite:////data/main.db',
-        'postgresql+psycopg://mailu:secret@database/mailu',
+        'postgresql+pg8000://mailu:secret@database/mailu',
     ],
 )
 def test_other_database_engines_keep_existing_options(
@@ -106,7 +108,7 @@ def test_generated_mysql_database_uri_uses_read_committed(
     configuration.ConfigManager().init_app(app)
 
     assert app.config['SQLALCHEMY_DATABASE_URI'].startswith(
-        'mariadb+mariadbconnector://',
+        'mysql+pymysql://',
     )
     assert app.config['SQLALCHEMY_ENGINE_OPTIONS'] == {
         'isolation_level': 'READ COMMITTED',
@@ -166,27 +168,86 @@ def test_mysql_binlog_preflight_rejects_only_active_statement_logging(
     assert connection.cursor_instance.closed is True
 
 
+def _config(monkeypatch, **env):
+    for name in ('DB_FLAVOR', 'SQLALCHEMY_DATABASE_URI', 'SQLALCHEMY_ENGINE_OPTIONS'):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    config = configuration.ConfigManager()
+    config.init_app(flask.Flask(__name__))
+    return config.config
+
+
 @pytest.mark.parametrize('uri', [
     'postgresql://mailu:pw@db/mailu', 'postgres://mailu:pw@db/mailu',
+    'postgresql+psycopg://mailu:pw@db/mailu', 'postgresql+psycopg2://mailu:pw@db/mailu',
+    'postgresql+pg8000://mailu:pw@db/mailu',
 ])
-def test_postgresql_urls_use_psycopg(monkeypatch, uri):
-    monkeypatch.setenv('SQLALCHEMY_DATABASE_URI', uri)
-    config = configuration.ConfigManager()
-    config.init_app(flask.Flask(__name__))
-    assert config.config['SQLALCHEMY_DATABASE_URI'] == 'postgresql+psycopg://mailu:pw@db/mailu'
+def test_postgresql_urls_use_pg8000(monkeypatch, uri):
+    config = _config(monkeypatch, SQLALCHEMY_DATABASE_URI=uri)
+    assert config['SQLALCHEMY_DATABASE_URI'] == 'postgresql+pg8000://mailu:pw@db/mailu'
+    assert 'connect_args' not in (config.get('SQLALCHEMY_ENGINE_OPTIONS') or {})
 
 
-def test_postgresql_flavor_uses_psycopg(monkeypatch):
-    for key, value in {'DB_FLAVOR': 'postgresql', 'DB_USER': 'mailu', 'DB_PW': 'pw',
-                       'DB_HOST': 'db', 'DB_NAME': 'mailu'}.items():
-        monkeypatch.setenv(key, value)
-    config = configuration.ConfigManager()
-    config.init_app(flask.Flask(__name__))
-    assert config.config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql+psycopg://mailu:pw@db/mailu')
+def test_postgresql_flavor_uses_pg8000(monkeypatch):
+    config = _config(monkeypatch, DB_FLAVOR='postgresql', DB_USER='mailu', DB_PW='pw',
+                     DB_HOST='db', DB_NAME='mailu')
+    assert config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql+pg8000://mailu:pw@db/mailu')
 
 
-def test_mysql_connector_urls_use_the_installed_mariadb_driver(monkeypatch):
-    monkeypatch.setenv('SQLALCHEMY_DATABASE_URI', 'mysql+mysqlconnector://mailu:pw@db/mailu')
-    config = configuration.ConfigManager()
-    config.init_app(flask.Flask(__name__))
-    assert config.config['SQLALCHEMY_DATABASE_URI'] == 'mariadb+mariadbconnector://mailu:pw@db/mailu'
+def _pg8000_ssl_context(monkeypatch, appendix):
+    config = _config(monkeypatch, DB_FLAVOR='postgresql', DB_USER='mailu', DB_PW='pw',
+                     DB_HOST='db', DB_NAME='mailu', DB_APPENDIX=appendix)
+    assert config['SQLALCHEMY_DATABASE_URI'] == 'postgresql+pg8000://mailu:pw@db/mailu'
+    return (config.get('SQLALCHEMY_ENGINE_OPTIONS') or {}).get('connect_args', {}).get('ssl_context')
+
+
+def test_pg8000_sslmode_disable_and_prefer_need_no_context(monkeypatch):
+    assert _pg8000_ssl_context(monkeypatch, '?sslmode=disable') is None
+    assert _pg8000_ssl_context(monkeypatch, '?sslmode=prefer') is None
+
+
+def test_pg8000_sslmode_require_encrypts_without_verifying(monkeypatch):
+    context = _pg8000_ssl_context(monkeypatch, '?sslmode=require')
+    assert context.verify_mode == ssl.CERT_NONE and not context.check_hostname
+
+
+def test_pg8000_sslmode_verify_full_checks_certificate_and_host(monkeypatch):
+    context = _pg8000_ssl_context(monkeypatch, '?sslmode=verify-full')
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+
+
+def test_pg8000_sslmode_verify_ca_checks_certificate_only(monkeypatch):
+    context = _pg8000_ssl_context(monkeypatch, '?sslmode=verify-ca')
+    assert context.verify_mode == ssl.CERT_REQUIRED and not context.check_hostname
+
+
+def test_pg8000_keeps_other_url_options(monkeypatch):
+    config = _config(monkeypatch, SQLALCHEMY_DATABASE_URI='postgresql://mailu:pw@db/mailu?sslmode=require&application_name=mailu')
+    assert config['SQLALCHEMY_DATABASE_URI'] == 'postgresql+pg8000://mailu:pw@db/mailu?application_name=mailu'
+
+
+def test_mysql_flavor_uses_pymysql(monkeypatch):
+    config = _config(monkeypatch, DB_FLAVOR='mysql', DB_USER='mailu', DB_PW='pw', DB_HOST='db', DB_NAME='mailu')
+    assert config['SQLALCHEMY_DATABASE_URI'].startswith('mysql+pymysql://mailu:pw@db/mailu')
+
+
+@pytest.mark.parametrize('uri, expected', [
+    ('mysql://mailu:pw@db/mailu', 'mysql+pymysql://mailu:pw@db/mailu'),
+    ('mysql+mysqldb://mailu:pw@db/mailu', 'mysql+pymysql://mailu:pw@db/mailu'),
+    ('mysql+mysqlconnector://mailu:pw@db/mailu?charset=utf8mb4', 'mysql+pymysql://mailu:pw@db/mailu?charset=utf8mb4'),
+    ('mariadb+mariadbconnector://mailu:pw@db/mailu', 'mariadb+pymysql://mailu:pw@db/mailu'),
+    ('mysql+pymysql://mailu:pw@db/mailu', 'mysql+pymysql://mailu:pw@db/mailu'),
+    ('sqlite:///:memory:', 'sqlite:///:memory:'),
+])
+def test_other_mysql_drivers_are_switched_to_pymysql(monkeypatch, uri, expected):
+    assert _config(monkeypatch, SQLALCHEMY_DATABASE_URI=uri)['SQLALCHEMY_DATABASE_URI'] == expected
+
+
+@pytest.mark.parametrize('uri, driver', [
+    ('mysql+pymysql://mailu:pw@db/mailu', 'pymysql'),
+    ('postgresql+pg8000://mailu:pw@db/mailu', 'pg8000'),
+])
+def test_pure_python_drivers_are_installed(uri, driver):
+    import sqlalchemy
+    assert sqlalchemy.create_engine(uri).dialect.driver == driver

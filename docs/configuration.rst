@@ -434,9 +434,9 @@ to be stored and SQLite is deemed both sufficient, simpler and more reliable ove
 - ``SQLALCHEMY_DATABASE_URI`` (default: ``sqlite:////data/main.db?timeout=30``): the SQLAlchemy database URL for accessing the database. The default SQLite URL waits up to 30 seconds for a concurrent writer; explicitly configured URLs retain their own driver timeout.
 - ``SQLALCHEMY_DATABASE_URI_ROUNDCUBE`` (default: ``sqlite:////data/roundcube.db``): the Roundcube database URL for accessing the Roundcube database
 
-For PostgreSQL use driver postgresql (``SQLALCHEMY_DATABASE_URI=postgresql://mailu:mailu_secret_password@database/mailu``).
+For PostgreSQL use pg8000 (``SQLALCHEMY_DATABASE_URI=postgresql+pg8000://mailu:mailu_secret_password@database/mailu``). URLs with no driver or naming ``psycopg`` or ``psycopg2``, which the images do not include, are switched to pg8000 automatically, and libpq's ``sslmode`` and ``sslrootcert`` options are translated (for example ``DB_APPENDIX=?sslmode=verify-full``).
 
-For MariaDB/MySQL use the MariaDB connector (``SQLALCHEMY_DATABASE_URI=mariadb+mariadbconnector://mailu:mailu_secret_password@database/mailu``). URLs naming ``mysql+mysqlconnector``, which the images do not include, are switched to it automatically.
+For MariaDB/MySQL use PyMySQL (``SQLALCHEMY_DATABASE_URI=mysql+pymysql://mailu:mailu_secret_password@database/mailu``). URLs naming another driver (``mysql://``, ``mysql+mysqldb``, ``mysql+mysqlconnector`` or ``mariadb+mariadbconnector``), which the images do not include, are switched to PyMySQL automatically.
 Mailu automatically uses ``READ COMMITTED`` transaction isolation for the admin service's MariaDB/MySQL connection.
 When binary logging is active, its ``binlog_format`` must be ``ROW`` or ``MIXED``;
 Mailu rejects admin connections using ``STATEMENT`` because ``READ COMMITTED`` InnoDB writes cannot be logged safely in that format.

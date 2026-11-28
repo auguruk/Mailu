@@ -1,4 +1,7 @@
 import os
+import ssl
+
+import sqlalchemy
 from socrate.system import parse_bool
 
 from datetime import timedelta
@@ -139,16 +142,43 @@ DEFAULT_CONFIG = {
     'WEBDAV': 'none',
 }
 
+POSTGRESQL_DIALECTS = {'postgresql', 'postgres'}
+REPLACED_POSTGRESQL_DRIVERS = {'', 'psycopg', 'psycopg2'}
+MYSQL_DIALECTS = {'mysql', 'mariadb'}
+REPLACED_MYSQL_DRIVERS = {'', 'mysqldb', 'mysqlconnector', 'mariadbconnector'}
+
+
+def pg8000_ssl_options(uri):
+    """ Turn libpq's sslmode and sslrootcert URL options, which pg8000 does
+    not accept, into the SSL context pg8000 expects.
+    """
+    url = sqlalchemy.engine.make_url(uri)
+    query = dict(url.query)
+    mode = query.pop('sslmode', None)
+    root_cert = query.pop('sslrootcert', None)
+    if mode is None and root_cert is None:
+        return uri, {}
+    url = url.set(query=query).render_as_string(hide_password=False)
+    if mode in ('disable', 'allow', 'prefer'):
+        return url, {}
+    context = ssl.create_default_context(cafile=root_cert)
+    if mode == 'require' and root_cert is None:
+        # libpq's "require" encrypts without checking the certificate.
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    elif mode == 'verify-ca':
+        context.check_hostname = False
+    return url, {'ssl_context': context}
+
+
 class ConfigManager:
     """ Naive configuration manager that uses environment only
     """
 
     DB_TEMPLATES = {
         'sqlite': 'sqlite:////{SQLITE_DATABASE_FILE}?timeout=30',
-        'postgresql': 'postgresql+psycopg://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
-        # The image provides the MariaDB connector (requirements-prod.txt) and
-        # mysqlclient, not mysql-connector-python.
-        'mysql': 'mariadb+mariadbconnector://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
+        'postgresql': 'postgresql+pg8000://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
+        'mysql': 'mysql+pymysql://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
     }
 
     def __init__(self):
@@ -205,15 +235,24 @@ class ConfigManager:
             template = self.DB_TEMPLATES[self.config['DB_FLAVOR']]
             self.config['SQLALCHEMY_DATABASE_URI'] = template.format(**self.config)
 
-        # The image provides psycopg (version 3). A URL without a driver would
-        # make SQLAlchemy look for psycopg2, which is not installed.
+        # The images ship only pure-Python drivers: pg8000 for PostgreSQL and
+        # PyMySQL for MySQL/MariaDB. Older settings may name another driver
+        # (a bare postgresql:// means psycopg2, a bare mysql:// mysqlclient).
         uri = self.config['SQLALCHEMY_DATABASE_URI'] or ''
-        for bare in ('postgresql://', 'postgres://'):
-            if uri.startswith(bare):
-                self.config['SQLALCHEMY_DATABASE_URI'] = 'postgresql+psycopg://' + uri[len(bare):]
-        # mysql-connector-python is not installed; older settings may still name it.
-        if uri.startswith('mysql+mysqlconnector://'):
-            self.config['SQLALCHEMY_DATABASE_URI'] = 'mariadb+mariadbconnector://' + uri[len('mysql+mysqlconnector://'):]
+        scheme, separator, rest = uri.partition('://')
+        dialect, _, driver = scheme.partition('+')
+        if separator and dialect in POSTGRESQL_DIALECTS and driver in REPLACED_POSTGRESQL_DRIVERS:
+            uri = f'postgresql+pg8000://{rest}'
+        elif separator and dialect in MYSQL_DIALECTS and driver in REPLACED_MYSQL_DRIVERS:
+            uri = f'{dialect}+pymysql://{rest}'
+        if uri.startswith('postgresql+pg8000://'):
+            uri, connect_args = pg8000_ssl_options(uri)
+            if connect_args:
+                engine_options = dict(self.config.get('SQLALCHEMY_ENGINE_OPTIONS') or {})
+                engine_options['connect_args'] = {**engine_options.get('connect_args', {}), **connect_args}
+                self.config['SQLALCHEMY_ENGINE_OPTIONS'] = engine_options
+        if uri:
+            self.config['SQLALCHEMY_DATABASE_URI'] = uri
 
         database_scheme = (
             self.config['SQLALCHEMY_DATABASE_URI']
