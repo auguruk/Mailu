@@ -17,7 +17,7 @@ from webauthn.helpers import bytes_to_base64url, base64url_to_bytes
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 from flask_wtf import FlaskForm
 
-from mailu import models, utils, signin, passkeys as webauthn_config, auth_flow, setup_tokens
+from mailu import models, utils, signin, sso_policy, passkeys as webauthn_config, auth_flow, setup_tokens
 from mailu.sso import sso, forms
 
 
@@ -498,11 +498,26 @@ def passkey_authenticate():
         domain.passkey_require_uv, domain.passkey_device_bound, domain.passkey_resident_key,
         webauthn_config.rp_id(), client_ip,
     )
+    method = (
+        sso_policy.METHOD_PASSKEY if verification.user_verified
+        else sso_policy.METHOD_PASSKEY_UNVERIFIED
+    )
+    if not sso_policy.method_allowed(credential.user, method):
+        models.db.session.rollback()
+        flask.current_app.logger.info(
+            'Passkey sign-in refused for %s: single sign-on is required (%s)',
+            credential.user_email, method,
+        )
+        return flask.jsonify(error=str(_(
+            'This account signs in with single sign-on. Use “Sign in with OpenID Connect”, '
+            'or a passkey that verifies you with a PIN or biometric.'
+        ))), 403
     webauthn_config.clear_password_passkey_nudge(flask.session)
     destination = flask.session.pop('passkey_login_destination', None)
     signin.clear()
     flask.session.regenerate()
-    flask_login.login_user(credential.user)
+    if not utils.login_user(credential.user, method=method):
+        return flask.jsonify(error=_('Passkey sign-in failed.')), 403
     response = signin.remember_preference(
         flask.jsonify(redirect=destination or flask.current_app.config['WEB_ADMIN']),
         destination or flask.current_app.config['WEB_ADMIN'],

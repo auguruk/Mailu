@@ -1,4 +1,5 @@
 import base64
+import html
 import hashlib
 import json
 import secrets
@@ -14,7 +15,7 @@ from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512
 from flask import current_app as app
 from flask_babel import lazy_gettext as _
 
-from mailu import auth_flow, models, signin
+from mailu import auth_flow, models, signin, sso_policy, utils as mailu_utils
 
 
 JWT_ALGORITHMS = {
@@ -374,7 +375,9 @@ def login_user_from_claims(claims):
         return None
 
     flask.session.regenerate()
-    flask_login.login_user(user)
+    if not mailu_utils.login_user(user, method=sso_policy.METHOD_OIDC):
+        flask.current_app.logger.warning('OIDC login failed for %s: user is disabled', email)
+        return None
     flask.current_app.logger.info('OIDC login succeeded for %s', email)
     return user
 
@@ -385,9 +388,65 @@ def validate_callback_state():
     return expected and received and secrets.compare_digest(expected, received)
 
 
+def _setting_set(name):
+    value = app.config.get(name) or ''
+    if isinstance(value, str):
+        value = value.split(',')
+    return {item.strip() for item in value if item and item.strip()}
+
+
+def authentication_strength_problem(claims):
+    """Return why the ID token does not prove strong enough authentication, or None.
+
+    ``OIDC_REQUIRED_ACR`` lists acceptable ``acr`` values; ``OIDC_REQUIRED_AMR``
+    lists ``amr`` methods of which at least one must be present. Both apply
+    when both are set. authentik sends ``amr: ["mfa"]`` after an authenticator
+    validation stage; its ``acr`` is a fixed default and proves nothing.
+    """
+    required_acr = _setting_set('OIDC_REQUIRED_ACR')
+    required_amr = _setting_set('OIDC_REQUIRED_AMR')
+    if required_acr and claims.get('acr') not in required_acr:
+        return f'acr {claims.get("acr")!r} is not one of {sorted(required_acr)}'
+    if required_amr:
+        amr = claims.get('amr')
+        if not isinstance(amr, list) or not required_amr.intersection(
+                value for value in amr if isinstance(value, str)):
+            return f'amr {amr!r} contains none of {sorted(required_amr)}'
+    return None
+
+
 def login_failed(message):
     flask.flash(message, 'error')
     return flask.redirect(flask.url_for('sso.login'))
+
+
+def callback_bounce():
+    """Answer the cross-site redirect from the provider without the session.
+
+    Mailu's session cookie is SameSite=Strict, so the browser does not send it
+    on the provider's redirect back to /sso/oidc/callback, and the OIDC state
+    would look missing. This page never reads or writes the session (so it
+    sets no cookie that could replace the real one) and sends the browser on
+    to /sso/oidc/finish. That second request starts on Mailu's own site, so the
+    browser sends the session cookie with it.
+    """
+    flask.request.environ['mailu.session_readonly'] = True
+    target = flask.url_for('sso.oidc_finish')
+    if query := flask.request.query_string.decode('ascii', 'replace'):
+        target = f'{target}?{query}'
+    target = html.escape(target, quote=True)
+    body = (
+        '<!doctype html><html><head><meta charset="utf-8">'
+        f'<meta http-equiv="refresh" content="0;url={target}">'
+        '<title>Signing in</title></head><body>'
+        f'<p><a href="{target}">Continue signing in</a></p>'
+        '</body></html>'
+    )
+    response = flask.Response(body, mimetype='text/html')
+    response.headers['Cache-Control'] = 'no-store'
+    # Keep the authorization code out of Referer headers.
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
 
 
 def handle_callback():
@@ -413,6 +472,11 @@ def handle_callback():
             flask.current_app.logger.warning('OIDC login failed: token response omitted access_token or id_token')
             return login_failed(_('OpenID Connect login failed'))
         claims = validate_id_token(id_token)
+        # Only the signed ID token can prove how the user authenticated;
+        # check it before UserInfo claims are merged in.
+        if problem := authentication_strength_problem(claims):
+            flask.current_app.logger.warning('OIDC login failed: %s', problem)
+            return login_failed(_('Your sign-in did not use multi-factor authentication. Sign in again with your second factor.'))
         userinfo = fetch_userinfo(access_token)
         user = login_user_from_claims(merge_userinfo_claims(claims, userinfo))
     except Exception:

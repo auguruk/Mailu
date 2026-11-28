@@ -122,6 +122,13 @@ DEFAULT_CONFIG = {
     'OIDC_REQUIRE_EMAIL_VERIFIED': True,
     'OIDC_CREATE_USER': False,
     'OIDC_ALLOWED_DOMAINS': '',
+    # Fail closed: the provider must report a second factor (authentik: amr "mfa").
+    'OIDC_REQUIRED_ACR': '',
+    'OIDC_REQUIRED_AMR': 'mfa',
+    # Domains whose mailboxes must use SSO (comma-separated, "*" for all).
+    'OIDC_REQUIRED_DOMAINS': '',
+    'OIDC_BREAK_GLASS': '',
+    'OIDC_ALLOW_PASSKEYS': True,
     'SUBNET': '192.168.203.0/24',
     'SUBNET6': None,
     'WEBDAV': 'none',
@@ -208,6 +215,10 @@ class ConfigManager:
         self.config['AUTH_RATELIMIT_EXEMPTION'] = set(ipaddress.ip_network(cidr, False) for cidr in (cidr.strip() for cidr in self.config['AUTH_RATELIMIT_EXEMPTION'].split(',')) if cidr)
         self.config['MESSAGE_RATELIMIT_EXEMPTION'] = set([s for s in self.config['MESSAGE_RATELIMIT_EXEMPTION'].lower().replace(' ', '').split(',') if s])
         self.config['OIDC_ALLOWED_DOMAINS'] = set([s for s in self.config['OIDC_ALLOWED_DOMAINS'].lower().replace(' ', '').split(',') if s])
+        for key in ('OIDC_REQUIRED_ACR', 'OIDC_REQUIRED_AMR'):
+            self.config[key] = set([s for s in str(self.config[key] or '').replace(' ', '').split(',') if s])
+        for key in ('OIDC_REQUIRED_DOMAINS', 'OIDC_BREAK_GLASS'):
+            self.config[key] = set([s for s in str(self.config[key] or '').lower().replace(' ', '').split(',') if s])
         self.config['OIDC_JWT_ALGORITHMS'] = set([s for s in self.config['OIDC_JWT_ALGORITHMS'].replace(' ', '').split(',') if s])
         self.config['OIDC_JWKS_CACHE_SECONDS'] = int(self.config['OIDC_JWKS_CACHE_SECONDS'])
         self.config['OIDC_CLOCK_SKEW_SECONDS'] = int(self.config['OIDC_CLOCK_SKEW_SECONDS'])

@@ -558,6 +558,14 @@ Use ``OIDC_DISCOVERY_URL`` to point Mailu at the provider discovery document, or
 
 By default, OIDC login only maps to existing enabled Mailu users. Set ``OIDC_CREATE_USER=true`` to automatically create users in existing Mailu domains. ``OIDC_ALLOWED_DOMAINS`` can restrict which email domains are accepted for OIDC login and automatic creation.
 
+Mailu only accepts an OIDC sign-in when the provider's signed ID token proves multi-factor authentication. ``OIDC_REQUIRED_AMR`` (default: ``mfa``) lists authentication methods; the ID token's ``amr`` claim must contain at least one of them. ``OIDC_REQUIRED_ACR`` (default: unset) lists acceptable ``acr`` values. When both are set, both must match. Claims from the UserInfo response do not count. authentik sends ``amr: ["mfa"]`` after an authenticator validation stage, and ``user`` after a passwordless WebAuthn sign-in; its ``acr`` is a fixed value and proves nothing. Keycloak can send an ``acr`` through its *ACR to LoA mapping*. Clearing both settings accepts any sign-in and logs a warning at startup.
+
+``OIDC_REQUIRED_DOMAINS`` (default: unset) lists the domains whose mailboxes must sign in through the identity provider; ``*`` means every domain. For those mailboxes Mailu refuses the mailbox password everywhere: on the web sign-in form, for WebDAV, and for IMAP, POP3, SMTP and Sieve, whatever ``AUTH_REQUIRE_TOKENS`` says. Mail apps use OAuth2 or authentication tokens created after a single sign-on. Web sessions record how they were created, and sessions or webmail tokens that do not meet the policy stop working as soon as it applies, including sessions created before an upgrade. A passkey sign-in with user verification also meets the policy unless ``OIDC_ALLOW_PASSKEYS=false``. Header authentication (``PROXY_AUTH_*``) meets it too, so the proxy is then responsible for multi-factor authentication. The web sign-in form refuses a password for any address in a listed domain, whether or not the mailbox exists, so it does not reveal mailboxes.
+
+``OIDC_BREAK_GLASS`` (default: unset) lists mailboxes that keep their password, for example an administrator who must still sign in when the identity provider is down. Each successful password use by one of them is logged at ``WARNING`` (``Break-glass password``), so alert on it.
+
+The provider redirects back to ``/sso/oidc/callback`` from its own site, so the browser does not send Mailu's ``SameSite=Strict`` session cookie. That URL returns a small page that does not use the session and continues to ``/sso/oidc/finish`` on Mailu's own site, where the sign-in completes. Register only ``/sso/oidc/callback`` with the provider.
+
 OAuth2 authentication for native mail clients
 ----------------------------------------------
 

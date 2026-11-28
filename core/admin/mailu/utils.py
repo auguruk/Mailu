@@ -49,6 +49,43 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 login = flask_login.LoginManager()
 login.login_view = "sso.login"
 
+def load_session_user(user_id):
+    """Flask-Login loader that ends sessions the SSO policy no longer allows."""
+    # Import locally: models imports this module for password/session helpers.
+    from mailu import models, sso_policy
+
+    user = models.User.get(user_id)
+    if user is None or not user.enabled:
+        return None
+    if not sso_policy.method_allowed(user, sso_policy.session_method(flask.session)):
+        # The policy now requires single sign-on: end sessions made otherwise.
+        flask.session.destroy()
+        return None
+    return user
+
+
+def login_user(user, method=None, **kwargs):
+    """Log a user in, recording how they signed in (see mailu.sso_policy).
+
+    When ``method`` is omitted the session keeps its current method. Sign-in
+    is refused when the user is disabled or the policy forbids the method.
+    """
+    from mailu import sso_policy
+    if not user.enabled:
+        return False
+    method = method or sso_policy.session_method(flask.session)
+    if not sso_policy.method_allowed(user, method):
+        flask.current_app.logger.warning(
+            'Sign-in refused for %s: single sign-on is required, method was %s',
+            user.email, method,
+        )
+        return False
+    if not flask_login.login_user(user, **kwargs):
+        return False
+    flask.session[sso_policy.SESSION_AUTH_METHOD_KEY] = method
+    return True
+
+
 @login.unauthorized_handler
 def handle_needs_login():
     """ redirect unauthorized requests to login page """
@@ -456,6 +493,11 @@ class MailuSessionInterface(SessionInterface):
     def save_session(self, app, session, response):
         """ Save modified session. """
 
+        # Views that must never create or replace the session cookie, such as
+        # the cross-site OIDC callback, set this flag.
+        if flask.request and flask.request.environ.get('mailu.session_readonly'):
+            return
+
         # If the session is modified to be empty, remove the cookie.
         # If the session is empty, return without setting the cookie.
         if not session:
@@ -568,7 +610,13 @@ def verify_temp_token(email, token):
         if token.startswith('token-'):
             if sessid := app.session_store.get(token):
                 session = MailuSession(sessid, app)
-                if session.get('_user_id', '') == email:
+                from mailu import models, sso_policy
+                user = models.User.get(email)
+                if (
+                    session.get('_user_id', '') == email
+                    and user is not None
+                    and sso_policy.method_allowed(user, sso_policy.session_method(session))
+                ):
                     return True
     except:
         pass

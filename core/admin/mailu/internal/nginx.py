@@ -1,4 +1,4 @@
-from mailu import models, utils
+from mailu import models, utils, sso_policy
 from flask import current_app as app
 from socrate import system
 
@@ -67,11 +67,18 @@ def check_credentials(user, password, ip, protocol=None, auth_port=None, source_
         # an app-token-shaped secret that matched no token is a failure; do not fall
         # through to the (expensive, rate-limit-exempt) password check
         return False
+    if sso_policy.sso_required(user):
+        # Refused before hashing: this mailbox must use SSO, and mail apps use
+        # OAuth2 or authentication tokens created after an SSO sign-in.
+        app.logger.info(f'Login attempt for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}: failed: password refused, single sign-on is required')
+        return False
     if user.check_password(password):
         if app.config['AUTH_REQUIRE_TOKENS'] and not protocol in ['web', 'sso']:
             app.logger.info(f'Login attempt for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}: failed: password ok, but a token is required')
             return False
         else:
+            if sso_policy.is_break_glass(user.email):
+                app.logger.warning(f'Break-glass password use for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}')
             app.logger.info(f'Login attempt for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}: success: password')
             return True
     app.logger.info(f'Login attempt for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}: failed: badauth: {utils.truncated_pw_hash(password)}')

@@ -145,6 +145,8 @@ def id_token_claims(app, client, email='user@example.com', nonce=None):
         'nonce': nonce,
         'email': email,
         'email_verified': True,
+        # What authentik sends after a password and an authenticator validation stage.
+        'amr': ['pwd', 'mfa'],
     }
 
 
@@ -193,7 +195,7 @@ def test_oidc_callback_validates_jwt_and_logs_in_existing_user(app, client, monk
 
     login = client.get('/sso/oidc/login?url=/admin')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert urlparse(rv.headers['Location']).path == '/admin'
@@ -218,7 +220,7 @@ def test_oidc_callback_accepts_es256_id_token(app, client, monkeypatch):
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert rv.headers['Location'] == '/admin'
@@ -240,7 +242,7 @@ def test_oidc_callback_accepts_eddsa_id_token(app, client, monkeypatch):
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert rv.headers['Location'] == '/admin'
@@ -268,7 +270,7 @@ def test_oidc_callback_rejects_hs256_id_token(app, client, monkeypatch):
     }))
     monkeypatch.setattr(oidc.requests, 'get', lambda *args, **kwargs: FakeResponse({'keys': []}))
 
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert rv.headers['Location'] == '/sso/login'
@@ -285,7 +287,7 @@ def test_oidc_callback_rejects_invalid_state(app, client, monkeypatch):
 
     monkeypatch.setattr(oidc.requests, 'post', fail_post)
     client.get('/sso/oidc/login')
-    rv = client.get('/sso/oidc/callback?code=abc&state=wrong')
+    rv = client.get('/sso/oidc/finish?code=abc&state=wrong')
 
     assert rv.status_code == 302
     assert rv.headers['Location'] == '/sso/login'
@@ -308,7 +310,7 @@ def test_oidc_callback_rejects_bad_jwt_signature(app, client, monkeypatch):
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert rv.headers['Location'] == '/sso/login'
@@ -330,7 +332,7 @@ def test_oidc_callback_rejects_bad_nonce(app, client, monkeypatch):
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert rv.headers['Location'] == '/sso/login'
@@ -358,7 +360,7 @@ def test_oidc_callback_rejects_userinfo_subject_mismatch(app, client, monkeypatc
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert rv.headers['Location'] == '/sso/login'
@@ -390,7 +392,7 @@ def test_oidc_callback_can_create_domain_user_when_enabled(app, client, monkeypa
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert rv.headers['Location'] == '/admin'
@@ -432,7 +434,7 @@ def test_oidc_login_resumes_pending_oauth2_authorization(app, client, monkeypatc
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
-    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+    rv = client.get(f'/sso/oidc/finish?code=abc&state={state}')
 
     assert rv.status_code == 302
     assert urlparse(rv.headers['Location']).path == '/admin/oauth2/authorize'
