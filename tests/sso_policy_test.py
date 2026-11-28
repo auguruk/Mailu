@@ -243,3 +243,32 @@ def test_unreachable_provider_shows_an_error_instead_of_a_500(app, client, monke
     rv = client.get('/sso/oidc/login')
     assert rv.status_code == 302
     assert rv.headers['Location'].endswith('/sso/login')
+
+
+@pytest.mark.parametrize('enabled,domains,expected', [
+    (True, {'dronesclub.com', 'b.example'}, '["b.example", "dronesclub.com"]'),
+    (False, {'dronesclub.com'}, '[]'),
+])
+def test_login_page_tells_passkey_messages_which_domains_have_no_password(app, client, enabled, domains, expected):
+    configure_oidc(app)
+    app.config['OIDC_ENABLED'] = enabled
+    app.config['OIDC_REQUIRED_DOMAINS'] = domains
+    page = client.get('/sso/login').get_data(as_text=True)
+    assert f'const ssoDomains = {expected};' in page
+
+
+def test_token_errors_are_logged_without_the_secret(app, client, idp, monkeypatch, caplog):
+    class Rejected(FakeResponse):
+        ok = False
+        status_code = 400
+
+        def raise_for_status(self):
+            raise oidc.requests.HTTPError('400 Client Error')
+
+    monkeypatch.setattr(oidc.requests, 'post', lambda *a, **k: Rejected({
+        'error': 'invalid_client', 'error_description': 'Client authentication failed',
+    }))
+    oidc_sign_in(client)
+    assert "error='invalid_client'" in caplog.text
+    assert 'client authentication=basic' in caplog.text
+    assert app.config['OIDC_CLIENT_SECRET'] not in caplog.text
