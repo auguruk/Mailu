@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512
 from flask import current_app as app
 from flask_babel import lazy_gettext as _
 
-from mailu import auth_flow, models, signin
+from mailu import auth_flow, models, signin, utils as mailu_utils
 
 
 JWT_ALGORITHMS = {
@@ -374,7 +374,9 @@ def login_user_from_claims(claims):
         return None
 
     flask.session.regenerate()
-    flask_login.login_user(user)
+    if not mailu_utils.login_user(user):
+        flask.current_app.logger.warning('OIDC login failed for %s: user is disabled', email)
+        return None
     flask.current_app.logger.info('OIDC login succeeded for %s', email)
     return user
 

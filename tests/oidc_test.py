@@ -440,3 +440,31 @@ def test_oidc_login_resumes_pending_oauth2_authorization(app, client, monkeypatc
     with client.session_transaction() as session:
         assert session['_user_id'] == user.email
         assert 'signin_destination' not in session
+
+
+def test_oidc_session_stays_valid_on_next_request(app, client, monkeypatch):
+    configure_oidc(app)
+    user = create_domain_and_user()
+    # A non-initial generation: unbound sessions are then rejected.
+    user.rotate_auth_generation()
+    models.db.session.commit()
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwks = {'keys': [jwk_from_private_key(private_key)]}
+    monkeypatch.setattr(oidc.requests, 'post', lambda *a, **k: FakeResponse({
+        'access_token': 'access-token',
+        'id_token': signed_id_token(private_key, id_token_claims(app, client, user.email)),
+    }))
+    monkeypatch.setattr(oidc.requests, 'get', lambda url, headers=None, timeout=None: FakeResponse(
+        jwks if url == app.config['OIDC_JWKS_URI']
+        else {'sub': user.email, 'email': user.email, 'email_verified': True}))
+
+    login = client.get('/sso/oidc/login')
+    state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
+    assert client.get(f'/sso/oidc/callback?code=abc&state={state}').status_code == 302
+
+    # The session must be bound to the user's auth generation, or the session
+    # loader discards it on the next request. (The test app context caches the
+    # loaded user, so check the binding itself rather than a second request.)
+    with client.session_transaction() as session:
+        assert session.get('_user_id') == user.email
+        assert session.get('_auth_generation') == user.auth_generation
