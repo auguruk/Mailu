@@ -1,0 +1,232 @@
+"""SSO enforcement: the SameSite=Strict callback bounce, MFA proof, and the
+OIDC_REQUIRED_DOMAINS policy that closes password sign-in paths."""
+
+import base64
+import html
+import re
+from urllib.parse import parse_qs, urlparse
+
+import flask
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from mailu import models, sso_policy, utils
+from mailu.internal import nginx
+from mailu.sso import oidc
+
+from oidc_test import (
+    FakeResponse, configure_oidc, create_domain_and_user, id_token_claims,
+    jwk_from_private_key, signed_id_token,
+)
+
+
+SESSION_COOKIE = 'session'
+
+
+@pytest.fixture
+def idp(app, client, monkeypatch):
+    """A fake provider; tests change ``idp['claims']`` to alter the ID token."""
+    configure_oidc(app)
+    app.config['OIDC_REQUIRED_AMR'] = {'mfa'}
+    app.config['OIDC_REQUIRED_ACR'] = set()
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    state = {'claims': {}, 'userinfo': {}, 'user': create_domain_and_user()}
+
+    def fake_post(url, data=None, headers=None, auth=None, timeout=None):
+        claims = id_token_claims(app, client, state['user'].email)
+        claims.update(state['claims'])
+        for name, value in list(claims.items()):
+            if value is None:
+                del claims[name]
+        return FakeResponse({'access_token': 'at', 'id_token': signed_id_token(key, claims)})
+
+    def fake_get(url, headers=None, timeout=None):
+        if url == app.config['OIDC_JWKS_URI']:
+            return FakeResponse({'keys': [jwk_from_private_key(key)]})
+        email = state['user'].email
+        return FakeResponse({'sub': email, 'email': email, 'email_verified': True, **state['userinfo']})
+
+    monkeypatch.setattr(oidc.requests, 'post', fake_post)
+    monkeypatch.setattr(oidc.requests, 'get', fake_get)
+    return state
+
+
+def oidc_sign_in(client):
+    login = client.get('/sso/oidc/login')
+    state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
+    return client.get(f'/sso/oidc/finish?code=abc&state={state}')
+
+
+def session_user(client):
+    with client.session_transaction() as session:
+        return session.get('_user_id'), session.get(sso_policy.SESSION_AUTH_METHOD_KEY)
+
+
+# Gap 1: the provider's cross-site redirect does not carry the Strict cookie.
+
+def test_callback_bounce_sets_no_cookie_and_forwards_the_query(app, idp):
+    stranger = app.test_client()  # the cross-site request arrives without the cookie
+    rv = stranger.get('/sso/oidc/callback?code=abc&state=x%22y')
+
+    assert rv.status_code == 200
+    assert 'Set-Cookie' not in rv.headers
+    assert rv.headers['Cache-Control'] == 'no-store'
+    assert rv.headers['Referrer-Policy'] == 'no-referrer'
+    target = html.unescape(re.search(r'url=([^"]+)"', rv.get_data(as_text=True)).group(1))
+    assert urlparse(target).path == '/sso/oidc/finish'
+    assert parse_qs(urlparse(target).query) == {'code': ['abc'], 'state': ['x"y']}
+
+
+def test_sign_in_completes_through_the_bounce(app, client, idp):
+    login = client.get('/sso/oidc/login')
+    state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
+
+    # The provider's redirect: no session cookie, so only the bounce page.
+    bounce = app.test_client().get(f'/sso/oidc/callback?code=abc&state={state}')
+    target = html.unescape(re.search(r'url=([^"]+)"', bounce.get_data(as_text=True)).group(1))
+
+    # The page's same-site navigation carries the session and finishes.
+    rv = client.get(target)
+    assert rv.status_code == 302
+    assert session_user(client) == (idp['user'].email, sso_policy.METHOD_OIDC)
+
+
+def test_bounce_does_not_replace_an_existing_session_cookie(app, client, idp):
+    client.get('/sso/oidc/login')
+    before = client.get_cookie(SESSION_COOKIE)
+    assert before is not None
+    rv = client.get('/sso/oidc/callback?code=abc&state=s')
+    assert 'Set-Cookie' not in rv.headers
+    assert client.get_cookie(SESSION_COOKIE).value == before.value
+
+
+# Gap 3: the ID token must prove multi-factor authentication.
+
+@pytest.mark.parametrize('amr', [None, [], ['pwd'], 'mfa', [['mfa']]])
+def test_sign_in_without_mfa_in_the_id_token_is_refused(client, idp, amr):
+    idp['claims']['amr'] = amr
+    rv = oidc_sign_in(client)
+    assert rv.headers['Location'].endswith('/sso/login')
+    assert session_user(client)[0] is None
+
+
+def test_userinfo_cannot_supply_the_mfa_proof(client, idp):
+    idp['claims']['amr'] = ['pwd']
+    idp['userinfo']['amr'] = ['mfa']
+    oidc_sign_in(client)
+    assert session_user(client)[0] is None
+
+
+def test_passwordless_webauthn_can_be_accepted(app, client, idp):
+    app.config['OIDC_REQUIRED_AMR'] = {'mfa', 'user'}
+    idp['claims']['amr'] = ['user']
+    oidc_sign_in(client)
+    assert session_user(client)[0] == idp['user'].email
+
+
+def test_required_acr_must_match(app, client, idp):
+    app.config['OIDC_REQUIRED_ACR'] = {'gold'}
+    idp['claims']['acr'] = 'goauthentik.io/providers/oauth2/default'
+    oidc_sign_in(client)
+    assert session_user(client)[0] is None
+    idp['claims']['acr'] = 'gold'
+    oidc_sign_in(client)
+    assert session_user(client)[0] == idp['user'].email
+
+
+def test_empty_requirements_accept_any_sign_in(app, client, idp):
+    app.config['OIDC_REQUIRED_AMR'] = set()
+    idp['claims']['amr'] = None
+    oidc_sign_in(client)
+    assert session_user(client)[0] == idp['user'].email
+
+
+# Gap 2: OIDC_REQUIRED_DOMAINS closes the password paths.
+
+@pytest.fixture
+def required(app, idp):
+    app.config['WTF_CSRF_ENABLED'] = False
+    app.config['OIDC_REQUIRED_DOMAINS'] = {'example.com'}
+    app.config['OIDC_BREAK_GLASS'] = set()
+    app.config['AUTH_REQUIRE_TOKENS'] = False   # the policy must not rely on it
+    return idp['user']
+
+
+def password_sign_in(client, email, password='password'):
+    return client.post('/sso/login', data={'email': email, 'pw': password, 'submitAdmin': 'y'})
+
+
+def test_web_password_sign_in_is_refused_without_revealing_mailboxes(client, required):
+    for email in (required.email, 'nobody@example.com'):
+        rv = password_sign_in(client, email)
+        assert rv.status_code == 200
+        assert 'single sign-on' in rv.get_data(as_text=True)
+        assert session_user(client)[0] is None
+
+
+def test_other_domains_and_break_glass_keep_password_sign_in(app, client, required, caplog):
+    app.config['OIDC_BREAK_GLASS'] = {required.email}
+    rv = password_sign_in(client, required.email)
+    assert rv.status_code == 302
+    assert session_user(client) == (required.email, sso_policy.METHOD_PASSWORD)
+    assert 'Break-glass password sign-in' in caplog.text
+
+
+def test_oidc_sign_in_still_works_for_required_domains(client, required):
+    oidc_sign_in(client)
+    assert session_user(client) == (required.email, sso_policy.METHOD_OIDC)
+
+
+@pytest.mark.parametrize('method,allowed', [
+    (sso_policy.METHOD_PASSWORD, False),
+    (sso_policy.METHOD_PASSKEY_UNVERIFIED, False),
+    (sso_policy.METHOD_PASSKEY, True),
+    (sso_policy.METHOD_OIDC, True),
+    (sso_policy.METHOD_PROXY, True),
+    (None, False),  # sessions from before the policy existed
+])
+def test_existing_sessions_follow_the_policy(app, required, method, allowed):
+    with app.test_request_context():
+        flask.session['_user_id'] = required.email
+        flask.session[utils.SESSION_AUTH_GENERATION_KEY] = required.auth_generation
+        if method:
+            flask.session[sso_policy.SESSION_AUTH_METHOD_KEY] = method
+        assert (utils.load_session_user(required.email) is not None) is allowed
+
+
+def test_passkeys_can_be_excluded(app, required):
+    app.config['OIDC_ALLOW_PASSKEYS'] = False
+    with app.test_request_context():
+        assert not sso_policy.method_allowed(required, sso_policy.METHOD_PASSKEY)
+
+
+@pytest.mark.parametrize('protocol', ['imap', 'pop3', 'smtp', 'sieve', 'web'])
+def test_mailbox_password_is_refused_on_every_protocol(app, required, protocol):
+    with app.test_request_context():
+        assert not nginx.check_credentials(required, 'password', '203.0.113.5', protocol)
+
+
+def test_app_tokens_still_work_for_mail_apps(app, required):
+    token = models.Token(user_email=required.email)
+    token.set_password('a' * 32)
+    models.db.session.add(token)
+    models.db.session.commit()
+    with app.test_request_context():
+        assert nginx.check_credentials(required, 'a' * 32, '203.0.113.5', 'imap')
+
+
+def test_webmail_token_from_a_password_session_stops_working(app, client, idp):
+    app.config['WTF_CSRF_ENABLED'] = False
+    user = idp['user']
+    assert password_sign_in(client, user.email).status_code == 302
+    token = client.get('/internal/auth/user').headers['X-User-Token']
+    with app.test_request_context():
+        assert utils.verify_temp_token(user, token)
+        app.config['OIDC_REQUIRED_DOMAINS'] = {'example.com'}
+        assert not utils.verify_temp_token(user, token)
+
+
+def test_policy_is_inactive_without_oidc(app, required):
+    app.config['OIDC_ENABLED'] = False
+    with app.test_request_context():
+        assert not sso_policy.sso_required(required)

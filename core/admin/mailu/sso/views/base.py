@@ -1,5 +1,5 @@
 from werkzeug.utils import redirect
-from mailu import models, utils, auth_flow, signin, webmail, passkeys as passkey_utils
+from mailu import models, utils, auth_flow, signin, webmail, sso_policy, passkeys as passkey_utils
 from mailu.sso import sso, forms, oidc
 from mailu.ui import access
 
@@ -72,13 +72,22 @@ def login(target):
         if utils.limiter.should_rate_limit_user(username, client_ip, device_cookie, device_cookie_username):
             flask.flash(_('Too many attempts for this user (rate-limit)'), 'error')
             return flask.render_template('login.html', form=form, fields=fields, oidc_enabled=oidc.enabled())
+        if sso_policy.sso_required_for_address(username):
+            # Checked before the password, and by domain only, so the answer
+            # reveals neither the password's validity nor the mailbox's existence.
+            utils.limiter.rate_limit_ip(client_ip, username)
+            flask.current_app.logger.info(f'Login attempt for: {username}/sso/{flask.request.headers.get("X-Forwarded-Proto")} from: {client_ip}/{client_port}: failed: sso_required')
+            flask.flash(_('This account signs in with single sign-on. Select “Sign in with OpenID Connect”.'), 'error')
+            return flask.render_template('login.html', form=form, fields=fields, oidc_enabled=oidc.enabled())
         user = models.User.login(username, form.pw.data)
         if user:
             login_destination = destination
             signin.clear()
             flask.session.regenerate()
-            if not utils.login_user(user):
+            if not utils.login_user(user, method=sso_policy.METHOD_PASSWORD):
                 flask.abort(403)
+            if sso_policy.is_break_glass(user.email):
+                flask.current_app.logger.warning(f'Break-glass password sign-in for: {user.email} from: {client_ip}/{client_port}')
             passkeys_url = flask.url_for('ui.passkey_list')
             nudge_body = Markup(_('For phishing-resistant sign-in, use a passkey next time. <a href="{}">Manage passkeys</a>.')).format(passkeys_url)
             nudge = Markup('<span {}>{}</span>').format(
@@ -120,6 +129,12 @@ def oidc_login():
 
 @sso.route('/oidc/callback', methods=['GET'])
 def oidc_callback():
+    if not oidc.enabled():
+        flask.abort(404)
+    return oidc.callback_bounce()
+
+@sso.route('/oidc/finish', methods=['GET'])
+def oidc_finish():
     if not oidc.enabled():
         flask.abort(404)
     return oidc.handle_callback()
@@ -222,7 +237,7 @@ def _proxy():
             )
             return flask.abort(403)
         flask.session.regenerate()
-        if not utils.login_user(user):
+        if not utils.login_user(user, method=sso_policy.METHOD_PROXY):
             return flask.abort(403)
         flask.current_app.logger.info(f'Login succeeded by proxy created user: {user} from {client_ip} through {flask.request.remote_addr}.')
         if actions := auth_flow.user_required_actions(user):
@@ -249,7 +264,7 @@ def _proxy():
     models.db.session.add(user)
     models.db.session.commit()
     flask.session.regenerate()
-    if not utils.login_user(user):
+    if not utils.login_user(user, method=sso_policy.METHOD_PROXY):
         return flask.abort(403)
     user.send_welcome()
     flask.current_app.logger.info(f'Login succeeded by proxy created user: {user} from {client_ip} through {flask.request.remote_addr}.')

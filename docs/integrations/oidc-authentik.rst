@@ -109,11 +109,14 @@ Copy the *Client ID* and *Client Secret*. Under *Policy / Group / User
 Bindings*, bind the group of mail users, so that only they can use the
 application.
 
-**Multi-factor authentication** is configured in authentik, not in Mailu. Use
-an authentication flow that includes an authenticator validation stage, either
-as the brand's default authentication flow or as the provider's
-*Authentication flow*. It then applies to both browser sign-in and the OAuth2
-authorization of mail clients.
+**Multi-factor authentication** is performed by authentik and checked by
+Mailu. Use an authentication flow that includes an *authenticator validation
+stage*, either as the brand's default authentication flow or as the provider's
+*Authentication flow*. authentik then puts ``amr: ["mfa"]`` in the ID token, and
+Mailu refuses sign-ins without it (``OIDC_REQUIRED_AMR=mfa``, the default). This
+applies to both browser sign-in and the OAuth2 authorization of mail clients.
+If users sign in to authentik with a passwordless passkey instead, authentik
+sends ``amr: ["user"]``; accept it with ``OIDC_REQUIRED_AMR=mfa,user``.
 
 1.3 Mailu settings
 ~~~~~~~~~~~~~~~~~~
@@ -129,10 +132,23 @@ Add to ``mailu.env``:
    OIDC_REDIRECT_URI=https://mail.example.com/sso/oidc/callback
    OIDC_CREATE_USER=false
    OIDC_ALLOWED_DOMAINS=example.com
+   # Require single sign-on for these domains, and keep one break-glass admin.
+   OIDC_REQUIRED_DOMAINS=example.com
+   OIDC_BREAK_GLASS=admin@example.com
 
 Then recreate the admin container (``docker compose up -d admin``). The login
-page now shows *Sign in with OpenID Connect*. Password sign-in stays available
-for accounts that are not in authentik, such as a break-glass administrator.
+page now shows *Sign in with OpenID Connect*.
+
+With ``OIDC_REQUIRED_DOMAINS``, mailboxes in those domains can no longer use
+their Mailu password anywhere: not on the web, not for WebDAV, and not for
+IMAP or SMTP. Existing password sessions end. Users sign in through authentik
+or with a passkey that verifies them with a PIN or biometric, and mail apps use
+OAuth2 or an authentication token. Mailboxes in ``OIDC_BREAK_GLASS`` keep their
+password; alert on ``Break-glass password`` in the admin log.
+
+Register only ``https://mail.example.com/sso/oidc/callback`` with authentik.
+That page continues to ``/sso/oidc/finish`` by itself, so that the browser
+sends Mailu's ``SameSite=Strict`` session cookie.
 
 If discovery is unavailable, set the endpoints explicitly:
 
@@ -328,7 +344,10 @@ Security notes
   signature, algorithm, issuer, audience, expiry, nonce and PKCE state. Keep
   ``OIDC_REQUIRE_EMAIL_VERIFIED=true`` and make ``email_verified`` true only
   for addresses that users cannot change themselves.
-* Keep at least one Mailu administrator with a password so that you can still
-  sign in if authentik is unavailable.
+* Keep at least one Mailu administrator in ``OIDC_BREAK_GLASS`` so that you
+  can still sign in if authentik is unavailable, and monitor its use.
+* Authentication tokens and OAuth2 grants created before
+  ``OIDC_REQUIRED_DOMAINS`` applied keep working. Review them under
+  *Authentication tokens* and *Authorized mail apps* after you enable it.
 * Mailu applies its own required actions after an authentik login, such as
   mandatory passkey enrollment, in the same way as after a password login.

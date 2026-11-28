@@ -32,6 +32,12 @@ def create_app_from_config(config):
     utils.login.user_loader(utils.load_session_user)
     utils.proxy.init_app(app)
     utils.migrate.init_app(app, models.db)
+    if (app.config.get('OIDC_ENABLED') and not app.config.get('OIDC_REQUIRED_ACR')
+            and not app.config.get('OIDC_REQUIRED_AMR')):
+        app.logger.warning(
+            'OIDC_REQUIRED_ACR and OIDC_REQUIRED_AMR are both empty: OIDC sign-ins '
+            'are accepted without proof of multi-factor authentication'
+        )
 
     app.device_cookie_key = hmac.new(bytearray(app.secret_key, 'utf-8'), bytearray('DEVICE_COOKIE_KEY', 'utf-8'), 'sha256').digest()
     app.temp_token_key = hmac.new(bytearray(app.secret_key, 'utf-8'), bytearray('WEBMAIL_TEMP_TOKEN_KEY', 'utf-8'), 'sha256').digest()

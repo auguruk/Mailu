@@ -120,17 +120,35 @@ def load_session_user(user_id):
         backfill_legacy=True,
     ):
         return _invalidate_current_session('generation_mismatch', user_id)
+    from mailu import sso_policy
+    if not sso_policy.method_allowed(user, sso_policy.session_method(flask.session)):
+        # The policy now requires single sign-on: end sessions made otherwise.
+        return _invalidate_current_session('sso_required', user_id)
     return user
 
 
-def login_user(user, **kwargs):
-    """Issue a Flask-Login session bound to the authenticated User generation."""
+def login_user(user, method=None, **kwargs):
+    """Issue a Flask-Login session bound to the authenticated User generation.
+
+    ``method`` records how the user signed in (see mailu.sso_policy). When it
+    is omitted, as when an existing session is rebound, the session keeps its
+    current method.
+    """
+    from mailu import sso_policy
     if not user.enabled:
+        return False
+    method = method or sso_policy.session_method(flask.session)
+    if not sso_policy.method_allowed(user, method):
+        flask.current_app.logger.warning(
+            'Sign-in refused for %s: single sign-on is required, method was %s',
+            user.email, method,
+        )
         return False
     generation = _auth_generation(user)
     if not flask_login.login_user(user, **kwargs):
         return False
     flask.session[SESSION_AUTH_GENERATION_KEY] = generation
+    flask.session[sso_policy.SESSION_AUTH_METHOD_KEY] = method
     return True
 
 
@@ -547,6 +565,11 @@ class MailuSessionInterface(SessionInterface):
     def save_session(self, app, session, response):
         """ Save modified session. """
 
+        # Views that must never create or replace the session cookie, such as
+        # the cross-site OIDC callback, set this flag.
+        if flask.request and flask.request.environ.get('mailu.session_readonly'):
+            return
+
         # If the session is modified to be empty, remove the cookie.
         # If the session is empty, return without setting the cookie.
         if not session:
@@ -737,12 +760,16 @@ def verify_temp_token(user, token):
                 had_generation = (
                     SESSION_AUTH_GENERATION_KEY in backing_session
                 )
+                from mailu import sso_policy
                 if (
                     backing_session.get('_user_id', '') == user.email
                     and _session_generation_matches(
                         backing_session,
                         user,
                         backfill_legacy=True,
+                    )
+                    and sso_policy.method_allowed(
+                        user, sso_policy.session_method(backing_session),
                     )
                 ):
                     if not had_generation:
