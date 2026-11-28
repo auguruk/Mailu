@@ -316,6 +316,18 @@ admin container before authentik first syncs that group.
 * User property mappings: only ``Mailu: SCIM user``.
 * Group property mappings: only ``Mailu: SCIM group``.
 * Exclude service accounts: on.
+* **Discovery: off.** With discovery on, authentik reads Mailu's existing
+  mailboxes and links any whose address matches one of its users, including
+  users outside the application's bindings. It then deprovisions those
+  out-of-scope users with a SCIM ``DELETE``, and Mailu permanently retires
+  the mailbox (see 3.5). In testing, this deleted the mailbox of an authentik
+  administrator who was not in the mail users group. Turn discovery on only
+  after checking that every authentik user whose email matches a Mailu
+  mailbox is bound to the application.
+* Token: the Mailu ``API_TOKEN``. authentik stores it in the provider; an
+  empty token makes every request fail with *Failed to send request*.
+* Verify certificates: on, with a publicly trusted certificate on Mailu.
+  Turn it off only for a test instance with a self-signed certificate.
 * Group filters: the groups that carry ``mailu_alias``. Without a filter,
   authentik sends every group; groups without the attribute are skipped by
   the mapping.
