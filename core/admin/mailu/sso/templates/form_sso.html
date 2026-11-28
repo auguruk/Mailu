@@ -18,4 +18,10 @@
     {% block extra_login_options %}{% endblock %}
   </div>
 </form>
+{% if oidc_enabled %}
+<div class="d-grid mt-3">
+  <span class="text-body-secondary small text-center mb-3">{{ _('or') }}</span>
+  <a class="btn btn-outline-secondary" href="{{ url_for('sso.oidc_login', url=request.args.get('url')) }}">{% trans %}Sign in with OpenID Connect{% endtrans %}</a>
+</div>
+{% endif %}
 {% endblock %}
