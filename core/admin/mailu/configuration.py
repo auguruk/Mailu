@@ -81,6 +81,8 @@ DEFAULT_CONFIG = {
     'AUTH_REQUIRE_TOKENS': True,
     'API': False,
     'API_TOKEN': None,
+    # Bearer token for the SCIM API only; falls back to API_TOKEN when unset.
+    'SCIM_TOKEN': '',
     # Domains the SCIM API may manage (comma-separated, "*" for all); see mailu.scim_scope.
     'SCIM_DOMAINS': '',
     'FULL_TEXT_SEARCH': 'en',

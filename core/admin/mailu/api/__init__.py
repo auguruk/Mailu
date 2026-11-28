@@ -10,10 +10,18 @@ def register(app, web_api_root):
     # register api bluprint(s)
     apidoc.apidoc.url_prefix = f'{web_api_root}/v{int(APIv1.VERSION)}'
     APIv1.api_token = app.config['API_TOKEN']
+    # SCIM has its own token, so it can be offered without the REST API.
+    if app.config['API_TOKEN'] or app.config.get('SCIM_TOKEN'):
+        app.register_blueprint(scim.blueprint, url_prefix=f'{web_api_root}/scim/v2')
+        if not app.config.get('SCIM_TOKEN'):
+            app.logger.warning(
+                'SCIM_TOKEN is not set: the SCIM API accepts API_TOKEN, which also '
+                'gives full access to the REST API. Set SCIM_TOKEN to a separate value.')
+        elif app.config['SCIM_TOKEN'] == app.config['API_TOKEN']:
+            app.logger.warning('SCIM_TOKEN is the same as API_TOKEN: use a separate value.')
     if app.config['API_TOKEN'] != '':
         # Register SimpleLogin-compatible endpoint (non-versioned for Bitwarden)
         app.register_blueprint(simplelogin.blueprint, url_prefix=f'{web_api_root}')
-        app.register_blueprint(scim.blueprint, url_prefix=f'{web_api_root}/scim/v2')
         app.register_blueprint(APIv1.blueprint, url_prefix=f'{web_api_root}/v{int(APIv1.VERSION)}')
 
         # add redirect to current api version

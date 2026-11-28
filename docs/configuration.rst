@@ -283,6 +283,8 @@ The minimum length is 3 characters.
 This token must be passed as request header to the API as authentication token.
 This is a mandatory setting for using the RESTful API.
 
+``SCIM_TOKEN`` (default: unset) is the bearer token for the SCIM provisioning endpoint only (see :ref:`the API documentation <mailu_restful_api>`). It does not open the REST API. When unset, SCIM accepts ``API_TOKEN`` and Mailu logs a warning at startup.
+
 The ``CREDENTIAL_ROUNDS`` (default: 13) setting is the number of rounds used by the
 password hashing scheme. The number of rounds can be reduced in case faster
 authentication is needed or increased when additional protection is desired.

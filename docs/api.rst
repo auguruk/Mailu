@@ -59,12 +59,20 @@ Mailu exposes a SCIM 2.0 provisioning endpoint at
 
   https://example.com/api/scim/v2
 
-The SCIM endpoint uses the same bearer token as the REST API::
+The SCIM endpoint authenticates with its own bearer token, ``SCIM_TOKEN``::
 
-  Authorization: Bearer <API_TOKEN>
+  Authorization: Bearer <SCIM_TOKEN>
 
-Because that token is also the administrator token for the REST API, SCIM is
-limited to the domains that the identity provider should manage:
+``SCIM_TOKEN`` opens only the SCIM endpoint, not the REST API, and once it
+is set the SCIM endpoint no longer accepts ``API_TOKEN``. Give it a long
+random value that differs from ``API_TOKEN``, and store it only in the
+identity provider and ``mailu.env`` (``SCIM_TOKEN_FILE`` reads it from a
+file). The SCIM endpoint works without ``API_TOKEN``, but needs ``API=true``.
+If ``SCIM_TOKEN`` is unset, SCIM falls back to ``API_TOKEN`` and Mailu logs a
+warning at startup, because a leak of the identity provider's credential
+would then give full administrator access.
+
+SCIM is also limited to the domains that the identity provider should manage:
 
 * ``SCIM_DOMAINS`` lists them, comma-separated (``*`` for every domain).
 * If it is unset and OIDC is enabled, the domains in ``OIDC_REQUIRED_DOMAINS``
