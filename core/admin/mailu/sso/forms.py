@@ -8,6 +8,9 @@ class LoginForm(flask_wtf.FlaskForm):
     destination = fields.RadioField(_('After sign-in'), choices=[('webmail', _('Webmail')), ('admin', _('Account settings'))], widget=widgets.ListWidget(prefix_label=False), option_widget=widgets.RadioInput())
     destination_explicit = fields.HiddenField(default='0')
     submit = fields.SubmitField(_('Sign in'))
+    # Email-first sign-in (used when OIDC is enabled).
+    submitContinue = fields.SubmitField(_('Continue'))
+    step = fields.HiddenField(default='')
     pwned = fields.HiddenField(label='', default=-1)
     submitWebmail = fields.SubmitField(_('Sign in'))
     submitAdmin = fields.SubmitField(_('Sign in'))

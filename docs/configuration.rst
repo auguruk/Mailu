@@ -570,6 +570,8 @@ Mailu only accepts an OIDC sign-in when the provider's signed ID token proves mu
 
 The provider redirects back to ``/sso/oidc/callback`` from its own site, so the browser does not send Mailu's ``SameSite=Strict`` session cookie. That URL returns a small page that does not use the session and continues to ``/sso/oidc/finish`` on Mailu's own site, where the sign-in completes. Register only ``/sso/oidc/callback`` with the provider.
 
+With OIDC enabled, the sign-in page asks for the e-mail address first. Addresses in ``OIDC_REQUIRED_DOMAINS`` continue at the provider, with the address passed as ``login_hint``; others continue with a password or passkey. The decision depends only on the domain, so the page does not reveal which mailboxes exist. When every domain requires single sign-on (``*``), ``/sso/login`` goes straight to the provider. ``/sso/login?method=password``, also linked from the page, shows the combined password and passkey form, for example for break-glass administrators.
+
 OAuth2 authentication for native mail clients
 ----------------------------------------------
 

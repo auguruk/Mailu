@@ -157,10 +157,14 @@ def password_sign_in(client, email, password='password'):
 
 
 def test_web_password_sign_in_is_refused_without_revealing_mailboxes(client, required):
+    # A password for an SSO address continues at the identity provider, the
+    # same way whether or not the mailbox exists.
     for email in (required.email, 'nobody@example.com'):
         rv = password_sign_in(client, email)
-        assert rv.status_code == 200
-        assert 'single sign-on' in rv.get_data(as_text=True)
+        assert rv.status_code == 302
+        location = urlparse(rv.headers['Location'])
+        assert location.path == '/sso/oidc/login'
+        assert parse_qs(location.query)['login_hint'] == [email]
         assert session_user(client)[0] is None
 
 
@@ -256,7 +260,7 @@ def test_login_page_tells_passkey_messages_which_domains_have_no_password(app, c
     configure_oidc(app)
     app.config['OIDC_ENABLED'] = enabled
     app.config['OIDC_REQUIRED_DOMAINS'] = domains
-    page = client.get('/sso/login').get_data(as_text=True)
+    page = client.get('/sso/login', query_string={'method': 'password'}).get_data(as_text=True)
     assert f'const ssoDomains = {expected};' in page
 
 
@@ -384,7 +388,7 @@ def test_admin_ui_creates_sso_mailboxes_without_a_setup_link(app, client, requir
 def test_listing_an_ordinary_mailbox_does_not_exempt_it(app, client, required):
     app.config['OIDC_BREAK_GLASS'] = {required.email}
     rv = password_sign_in(client, required.email)
-    assert 'single sign-on' in rv.get_data(as_text=True)
+    assert urlparse(rv.headers['Location']).path == '/sso/oidc/login'
     with app.test_request_context():
         assert sso_policy.sso_required(required)
         assert not nginx.check_credentials(required, 'password', '203.0.113.5', 'web')
@@ -452,3 +456,74 @@ def test_break_glass_admins_still_enroll_when_the_domain_requires_it(app, requir
     app.config['OIDC_BREAK_GLASS'] = {required.email}
     with app.test_request_context():
         assert auth_flow.user_required_actions(required) == ['passkey_enrollment']
+
+
+# Email-first sign-in.
+
+def continue_with(client, email, **extra):
+    return client.post('/sso/login', data={'email': email, 'submitContinue': 'y', **extra})
+
+
+def test_sign_in_starts_with_the_address_only(app, client, required):
+    page = client.get('/sso/login').get_data(as_text=True)
+    assert 'name="submitContinue"' in page
+    assert 'name="pw"' not in page
+    assert 'Sign in with a password or passkey' in page
+    assert 'Sign in with OpenID Connect' not in page
+
+
+def test_sso_addresses_continue_at_the_identity_provider(app, client, required):
+    rv = continue_with(client, required.email.upper())
+    location = urlparse(rv.headers['Location'])
+    assert location.path == '/sso/oidc/login'
+    assert parse_qs(location.query)['login_hint'] == [required.email]
+    authorize = urlparse(client.get(rv.headers['Location']).headers['Location'])
+    assert parse_qs(authorize.query)['login_hint'] == [required.email]
+
+
+def test_other_addresses_continue_with_a_password(app, client, required):
+    other = models.Domain(name='other.example')
+    user = models.User(localpart='bob', domain=other)
+    user.set_password('password')
+    models.db.session.add_all([other, user])
+    models.db.session.commit()
+    rv = continue_with(client, user.email)
+    page = rv.get_data(as_text=True)
+    assert rv.status_code == 200
+    assert 'name="pw"' in page and 'readonly' in page
+    assert 'Use a different e-mail address' in page
+    assert 'value="password"' in page          # the step travels with the form
+    assert 'Sign in with single sign-on' in page
+    rv = client.post('/sso/login', data={'email': user.email, 'pw': 'password',
+                                          'step': 'password', 'submit': 'y'})
+    assert rv.status_code == 302
+    assert session_user(client) == (user.email, sso_policy.METHOD_PASSWORD)
+
+
+def test_the_chosen_destination_is_kept_through_the_identity_provider(app, client, required):
+    continue_with(client, required.email, destination='admin', destination_explicit='1')
+    with client.session_transaction() as session:
+        assert session['signin_destination']['path'] == '/admin'
+
+
+def test_every_domain_sso_skips_the_form(app, client, required):
+    app.config['OIDC_REQUIRED_DOMAINS'] = {'*'}
+    rv = client.get('/sso/login')
+    assert urlparse(rv.headers['Location']).path == '/sso/oidc/login'
+    page = client.get('/sso/login', query_string={'method': 'password'}).get_data(as_text=True)
+    assert 'name="pw"' in page          # break-glass route
+
+
+def test_without_oidc_the_combined_form_is_unchanged(app, client, required):
+    app.config['OIDC_ENABLED'] = False
+    page = client.get('/sso/login').get_data(as_text=True)
+    assert 'name="pw"' in page
+    assert 'name="submitContinue"' not in page
+    assert 'single sign-on' not in page and 'password or passkey' not in page
+
+
+def test_an_invalid_address_stays_on_the_email_step(app, client, required):
+    rv = continue_with(client, 'not-an-address')
+    page = rv.get_data(as_text=True)
+    assert rv.status_code == 200
+    assert 'name="submitContinue"' in page and 'name="pw"' not in page

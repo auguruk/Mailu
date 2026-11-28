@@ -1,4 +1,5 @@
 from werkzeug.utils import redirect
+from wtforms import validators
 from mailu import models, utils, auth_flow, signin, webmail, sso_policy, passkeys as passkey_utils
 from mailu.sso import sso, forms, oidc
 from mailu.ui import access
@@ -26,6 +27,12 @@ def login(target):
         return _proxy()
     if flask_login.current_user.is_authenticated:
         return flask.redirect(signin.resolve(target))
+    password_requested = flask.request.args.get('method') == 'password'
+    if (flask.request.method == 'GET' and oidc.enabled() and not password_requested
+            and sso_policy.domain_requires_sso('*')):
+        # Every mailbox signs in through the identity provider. Break-glass
+        # administrators use /sso/login?method=password.
+        return _oidc_redirect(None, target)
 
     client_ip = flask.request.headers.get('X-Real-IP', flask.request.remote_addr)
     client_port = flask.request.headers.get('X-Real-Port', None)
@@ -59,6 +66,34 @@ def login(target):
     fields = []
     flask.session['passkey_login_redirect'] = signin.pending()
 
+    # Email-first sign-in: with OIDC, ask for the address, send addresses in
+    # SSO domains to the identity provider, and offer a password or passkey
+    # to the others. ?method=password shows the combined form, for example
+    # for break-glass administrators, without revealing who they are.
+    if not oidc.enabled():
+        login_step = 'classic'
+    elif flask.request.method == 'POST':
+        login_step = 'email' if form.submitContinue.data else (form.step.data or 'classic')
+    else:
+        login_step = 'classic' if password_requested else 'email'
+    if login_step not in ('email', 'password', 'classic'):
+        login_step = 'classic'
+
+    def render():
+        form.step.data = login_step
+        return flask.render_template('login.html', form=form, fields=fields,
+                                     oidc_enabled=oidc.enabled(), login_step=login_step)
+
+    if login_step == 'email':
+        if flask.request.method == 'POST':
+            form.pw.validators = [validators.Optional()]
+            if form.validate_on_submit():
+                email = form.email.data.strip().lower()
+                if sso_policy.sso_required_for_address(email):
+                    return _oidc_redirect(email, selected if explicit_selection else None)
+                login_step = 'password'
+        return render()
+
     if form.validate_on_submit():
         # Preserve old password form submissions while sharing destination policy.
         selected = target or ('admin' if form.submitAdmin.data else 'webmail' if form.submitWebmail.data else form.destination.data)
@@ -68,17 +103,19 @@ def login(target):
         username = form.email.data
         if username != device_cookie_username and utils.limiter.should_rate_limit_ip(client_ip):
             flask.flash(_('Too many attempts from your IP (rate-limit)'), 'error')
-            return flask.render_template('login.html', form=form, fields=fields, oidc_enabled=oidc.enabled())
+            return render()
         if utils.limiter.should_rate_limit_user(username, client_ip, device_cookie, device_cookie_username):
             flask.flash(_('Too many attempts for this user (rate-limit)'), 'error')
-            return flask.render_template('login.html', form=form, fields=fields, oidc_enabled=oidc.enabled())
+            return render()
         if sso_policy.sso_required_for_address(username):
             # Checked before the password, and by domain only, so the answer
             # reveals neither the password's validity nor the mailbox's existence.
             utils.limiter.rate_limit_ip(client_ip, username)
             flask.current_app.logger.info(f'Login attempt for: {username}/sso/{flask.request.headers.get("X-Forwarded-Proto")} from: {client_ip}/{client_port}: failed: sso_required')
-            flask.flash(_('This account signs in with single sign-on. Select “Sign in with OpenID Connect”.'), 'error')
-            return flask.render_template('login.html', form=form, fields=fields, oidc_enabled=oidc.enabled())
+            if oidc.enabled():
+                return _oidc_redirect(username.strip().lower(), selected if explicit_selection else None)
+            flask.flash(_('This account signs in with single sign-on.'), 'error')
+            return render()
         user = models.User.login(username, form.pw.data)
         if user:
             login_destination = destination
@@ -119,14 +156,25 @@ def login(target):
             else:
                 flask.current_app.logger.info(f'Login attempt for: {username}/sso/{flask.request.headers.get("X-Forwarded-Proto")} from: {client_ip}/{client_port}: failed: badauth: {utils.truncated_pw_hash(form.pw.data)}')
                 flask.flash(_('Wrong e-mail or password'), 'error')
-    return flask.render_template('login.html', form=form, fields=fields, oidc_enabled=oidc.enabled())
+    return render()
+
+
+def _oidc_redirect(email, selected):
+    """Continue a sign-in at the identity provider, keeping the chosen destination."""
+    if selected:
+        signin.clear()
+        signin.remember(signin.target_path(selected))
+    return flask.redirect(flask.url_for('sso.oidc_login', login_hint=email or None))
 
 @sso.route('/oidc/login', methods=['GET'])
 def oidc_login():
     if not oidc.enabled():
         flask.abort(404)
+    login_hint = (flask.request.args.get('login_hint') or '').strip().lower()
+    if not utils.is_valid_email(login_hint):
+        login_hint = None
     try:
-        return flask.redirect(oidc.authorize_url())
+        return flask.redirect(oidc.authorize_url(login_hint=login_hint))
     except Exception:
         # For example the provider's discovery document cannot be fetched.
         flask.current_app.logger.exception('OIDC login failed: cannot start the authorization request')

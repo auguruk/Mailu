@@ -117,7 +117,7 @@ def _destination():
     return _has_usable_redirect() or signin.pending() or app.config['WEB_ADMIN']
 
 
-def authorize_url():
+def authorize_url(login_hint=None):
     config = provider_config()
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
@@ -137,6 +137,9 @@ def authorize_url():
         'code_challenge': _code_challenge(code_verifier),
         'code_challenge_method': 'S256',
     }
+    if login_hint:
+        # Lets the provider prefill or skip its username step.
+        query['login_hint'] = login_hint
     return f'{config["authorization_endpoint"]}?{urlencode(query)}'
 
 

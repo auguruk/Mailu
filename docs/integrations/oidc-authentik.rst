@@ -16,7 +16,7 @@ How the pieces fit together
 
 .. code-block:: text
 
-   Browser login       Mailu /sso/login ──"Sign in with OpenID Connect"──▶ authentik
+   Browser login       Mailu /sso/login ──e-mail address in an SSO domain──▶ authentik
                        ◀── authorization code ── /sso/oidc/callback ── Mailu session
 
    Mail client (OAuth) client ──▶ Mailu /admin/oauth2/authorize ──(not signed in)──▶ /sso/login
@@ -159,7 +159,13 @@ Add to ``mailu.env``:
    OIDC_BREAK_GLASS=admin@example.com
 
 Then recreate the admin container (``docker compose up -d admin``). The login
-page now shows *Sign in with OpenID Connect*.
+page now asks for the e-mail address first. Addresses in
+``OIDC_REQUIRED_DOMAINS`` continue at authentik, which receives the address as
+``login_hint``; other addresses continue with a password or passkey. If every
+domain uses single sign-on (``OIDC_REQUIRED_DOMAINS=*``), the page goes
+straight to authentik. A small *Sign in with a password or passkey* link, and
+the address ``/sso/login?method=password``, open the combined password and
+passkey form, for example for a break-glass administrator.
 
 With ``OIDC_REQUIRED_DOMAINS``, mailboxes in those domains can no longer use
 their Mailu password anywhere: not on the web, not for WebDAV, and not for
@@ -196,7 +202,7 @@ When a user adds their account in Thunderbird:
 1. Thunderbird reads Mailu's AutoConfig document and selects OAuth2.
 2. A browser window opens at ``https://mail.example.com/admin/oauth2/authorize``.
 3. The user is not signed in to Mailu yet, so Mailu shows its login page. The
-   user selects *Sign in with OpenID Connect* and signs in to authentik,
+   user enters their address, continues to authentik and signs in there,
    including MFA.
 4. authentik returns the user to Mailu, which resumes the authorization request
    and shows the consent screen. The user selects the protocols the app may use
