@@ -273,3 +273,103 @@ def test_token_errors_are_logged_without_the_secret(app, client, idp, monkeypatc
     assert "error='invalid_client'" in caplog.text
     assert 'client authentication=basic' in caplog.text
     assert app.config['OIDC_CLIENT_SECRET'] not in caplog.text
+
+
+# Account setup links and self-signup must not bypass single sign-on.
+
+from mailu import auth_flow, setup_tokens  # noqa: E402
+
+
+def issue_link(user):
+    raw, _ = setup_tokens.issue(user, 3600)
+    models.db.session.commit()
+    return raw
+
+
+def test_existing_setup_links_cannot_add_a_passkey_or_password(app, client, required, caplog):
+    raw = issue_link(required)  # issued before the policy, for example
+    assert client.get(f'/sso/account/setup/{raw}').status_code == 403
+    app.config['WTF_CSRF_ENABLED'] = False
+    for path in (f'/sso/account/setup/{raw}/options', f'/sso/passkey/enroll/{raw}/options'):
+        assert client.post(path, json={}).status_code == 403, path
+    # Registration refuses even with a challenge in the session.
+    with client.session_transaction() as session:
+        session['account_setup_hash'] = models.AccountSetupToken.query.one().token_hash
+        session['account_setup_challenge'] = 'Y2hhbGxlbmdl'
+    assert client.post(f'/sso/account/setup/{raw}/register', json={'id': 'x'}).status_code == 403
+    assert not required.passkeys
+    assert client.post(f'/sso/account/setup/{raw}/password', data={'pw': 'x', 'pw2': 'x'}).status_code == 403
+    assert 'Account setup link refused' in caplog.text
+
+
+def test_setup_links_still_work_for_break_glass_and_other_domains(app, client, required):
+    app.config['OIDC_BREAK_GLASS'] = {required.email}
+    assert client.get(f'/sso/account/setup/{issue_link(required)}').status_code == 200
+
+
+def test_setup_links_are_not_issued_for_sso_mailboxes(app, client, required):
+    # REST API
+    from mailu.api import v1
+    rv = client.post(f'/api/v1/user/{required.email}/setup-link',
+                     headers={'Authorization': f'Bearer {v1.api_token}'})
+    assert rv.status_code == 409
+    # CLI
+    runner = app.test_cli_runner()
+    result = runner.invoke(args=['mailu', 'user', 'reset', required.email])
+    assert result.exit_code != 0 and 'single sign-on' in result.output
+    result = runner.invoke(args=['mailu', 'user', 'add', 'new@example.com'])
+    assert result.exit_code == 0 and 'no setup link was issued' in result.output
+    assert models.AccountSetupToken.query.count() == 0
+
+
+def test_sso_domains_are_not_offered_for_self_signup(app, client, required):
+    domain = models.db.session.get(models.Domain, 'example.com')
+    domain.signup_enabled = True
+    models.db.session.commit()
+    assert client.get('/admin/user/signup/example.com').status_code == 404
+    app.config['OIDC_REQUIRED_DOMAINS'] = set()
+    assert client.get('/admin/user/signup/example.com').status_code == 200
+
+
+# A mailbox that must use SSO is never sent to change its unusable password.
+
+def test_sso_sign_in_skips_the_password_change_action(app, client, required):
+    required.change_pw_next_login = True
+    models.db.session.commit()
+    assert auth_flow.user_required_actions(required) == []
+    rv = oidc_sign_in(client)
+    assert urlparse(rv.headers['Location']).path != '/sso/pw_change'
+    app.config['OIDC_REQUIRED_DOMAINS'] = set()
+    assert auth_flow.user_required_actions(required) == ['password_change']
+
+
+def test_a_queued_password_change_is_dropped_for_sso_mailboxes(app, client, required):
+    required.change_pw_next_login = True
+    models.db.session.commit()
+    oidc_sign_in(client)
+    with client.session_transaction() as session:
+        session[auth_flow.SESSION_ACTIONS] = ['password_change']
+        session[auth_flow.SESSION_DESTINATION] = 'http://localhost/admin/user/settings'
+    rv = client.get('/sso/pw_change')
+    assert rv.status_code == 302
+    assert urlparse(rv.headers['Location']).path == '/admin/user/settings'
+    with client.session_transaction() as session:
+        assert auth_flow.SESSION_ACTIONS not in session
+
+
+def test_admin_ui_creates_sso_mailboxes_without_a_setup_link(app, client, required):
+    other = models.Domain(name='admins.example')
+    admin = models.User(localpart='root', domain=other, global_admin=True)
+    admin.set_password('password')
+    models.db.session.add_all([other, admin])
+    models.db.session.commit()
+    assert password_sign_in(client, admin.email).status_code == 302
+    rv = client.post('/admin/user/create/example.com', data={
+        'localpart': 'fresh', 'quota_bytes': 10**9, 'enable_imap': 'y',
+        'displayed_name': 'Fresh', 'comment': '',
+    })
+    assert rv.status_code == 302, rv.get_data(as_text=True)[:500]
+    assert models.User.get('fresh@example.com') is not None
+    assert models.AccountSetupToken.query.count() == 0
+    with client.session_transaction() as session:
+        assert 'new_account_setup_url' not in session

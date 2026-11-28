@@ -1,5 +1,5 @@
 from mailu import webmail
-from mailu import models, utils, openpgp, announcements, setup_tokens
+from mailu import models, utils, openpgp, announcements, setup_tokens, sso_policy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
 from markupsafe import escape
@@ -55,6 +55,14 @@ def user_create(domain_name):
             user.change_pw_next_login = False
             user.set_password(secrets.token_urlsafe(32))
             models.db.session.add(user)
+            # Check the address itself: the new user's domain is not flushed yet.
+            if sso_policy.sso_required_for_address(f'{user.localpart}@{domain.name}'):
+                # The mailbox signs in through the identity provider; a setup
+                # link would let its holder add a passkey without SSO.
+                models.db.session.commit()
+                user.send_welcome()
+                flask.flash('User %s created. It signs in with single sign-on, so no setup link was issued.' % user)
+                return flask.redirect(flask.url_for('.user_edit', user_email=user.email))
             raw_token, expires_at = setup_tokens.issue(
                 user, app.config['ACCOUNT_SETUP_TOKEN_TTL'],
             )
@@ -257,6 +265,9 @@ def _process_password_change(form, user_email):
 @ui.route('/user/password', methods=['GET', 'POST'], defaults={'user_email': None})
 @access.owner(models.User, 'user_email')
 def user_password_change(user_email):
+    if sso_policy.sso_required(flask_login.current_user):
+        flask.flash('This account signs in with single sign-on, so it has no Mailu password to change.', 'info')
+        return flask.redirect(flask.url_for('.user_settings'))
     return _process_password_change(forms.UserPasswordChangeForm(), user_email)
 
 @ui.route('/user/password/<path:user_email>', methods=['GET', 'POST'])
@@ -353,7 +364,9 @@ def user_signup(domain_name=None):
     available_domains = {
         domain.name: domain
         for domain in models.Domain.query.filter_by(signup_enabled=True).all()
-        if domain.max_users == -1 or len(domain.users) < domain.max_users
+        if (domain.max_users == -1 or len(domain.users) < domain.max_users)
+        # Mailboxes in SSO domains come from the identity provider.
+        and not sso_policy.domain_requires_sso(domain.name)
     }
     if not available_domains:
         flask.flash('No domain available for registration')

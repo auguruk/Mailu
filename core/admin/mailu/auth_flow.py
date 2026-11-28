@@ -37,9 +37,12 @@ def user_required_actions(user):
     """Return the login actions this user must complete, in order."""
     if user.passkeys:
         return []
+    from mailu import sso_policy
     required = passkeys_required(user)
     actions = []
-    if user.change_pw_next_login and not required:
+    # A mailbox that must use single sign-on cannot use its password anywhere,
+    # so asking it to change that password would only strand the user.
+    if user.change_pw_next_login and not required and not sso_policy.sso_required(user):
         actions.append('password_change')
     if user.passkey_enroll_next_login or required:
         actions.append('passkey_enrollment')

@@ -5,7 +5,7 @@ from flask_babel import lazy_gettext as _
 from webauthn import options_to_json
 from webauthn.helpers import bytes_to_base64url, base64url_to_bytes
 
-from mailu import models, utils, passkeys as webauthn_config, auth_flow, setup_tokens
+from mailu import models, utils, passkeys as webauthn_config, auth_flow, setup_tokens, sso_policy
 from mailu.ui import ui, access
 
 
@@ -94,6 +94,9 @@ def account_setup_link(user_email):
     if not form.validate_on_submit():
         flask.abort(400)
     user = models.db.session.get(models.User, user_email) or flask.abort(404)
+    if not sso_policy.setup_links_allowed(user):
+        flask.flash(sso_policy.SETUP_LINK_REFUSED, 'error')
+        return flask.redirect(flask.url_for('ui.user_edit', user_email=user.email))
     raw_token, expires_at = setup_tokens.issue(
         user, flask.current_app.config['ACCOUNT_SETUP_TOKEN_TTL'],
     )
