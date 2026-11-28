@@ -11,6 +11,9 @@ from mailu.sso import oidc
 
 
 class FakeResponse:
+    ok = True
+    status_code = 200
+
     def __init__(self, payload):
         self.payload = payload
 

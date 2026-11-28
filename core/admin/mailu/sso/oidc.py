@@ -162,6 +162,18 @@ def exchange_code(code):
     elif secret:
         auth = (app.config['OIDC_CLIENT_ID'], secret)
     response = requests.post(config['token_endpoint'], data=data, headers=headers, auth=auth, timeout=10)
+    if not response.ok:
+        # RFC 6749 §5.2 error codes are safe to log and explain most failures,
+        # such as invalid_client for a wrong or missing client secret.
+        try:
+            error = response.json()
+        except ValueError:
+            error = {}
+        flask.current_app.logger.warning(
+            'OIDC token request failed: HTTP %s, error=%r, description=%r, client authentication=%s',
+            response.status_code, error.get('error'), error.get('error_description'),
+            'basic' if auth else ('post' if 'client_secret' in data else 'none'),
+        )
     response.raise_for_status()
     return response.json()
 

@@ -17,6 +17,16 @@
   const explicitDestinationField = document.getElementById('destination_explicit');
   const emailField = document.getElementById('email');
   let passwordRequired = {{ config['PASSKEY_REQUIRED'] | tojson }};
+  // Domains whose mailboxes cannot use a password (OIDC_REQUIRED_DOMAINS).
+  {%- set sso_domains = (config['OIDC_REQUIRED_DOMAINS'] | list | sort) if config['OIDC_ENABLED'] else [] %}
+  const ssoDomains = {{ sso_domains | tojson }};
+  const ssoRequired = () => {
+    const address = emailField.value.trim().toLowerCase();
+    const domain = address.includes('@') ? address.split('@').pop() : '';
+    return ssoDomains.includes('*') || (domain !== '' && ssoDomains.includes(domain));
+  };
+  // Whether messages may suggest signing in with a password instead.
+  const noPassword = () => passwordRequired || ssoRequired();
   const form = document.querySelector('form.form');
   const csrfToken = form.querySelector('[name="csrf_token"]').value;
   const submitButtons = [...form.querySelectorAll('button[type="submit"], input[type="submit"]')];
@@ -102,7 +112,7 @@
 
   const beginPasskeyLogin = async (button) => {
     if (!supported) {
-      showStatus(passwordRequired
+      showStatus(noPassword()
         ? {{ _('This browser does not support passkey sign-in. Use a supported browser or device.') | tojson }}
         : {{ _('This browser does not support passkey sign-in. Use your email and password instead.') | tojson }});
       return;
@@ -125,24 +135,24 @@
         options.allowCredentials = options.allowCredentials.map(item => ({...item, id: decode(item.id)}));
       }
       const credential = await navigator.credentials.get({publicKey: options, signal: controller.signal});
-      if (!credential) throw new Error(passwordRequired
+      if (!credential) throw new Error(noPassword()
         ? {{ _('No passkey was selected. Try again.') | tojson }}
         : {{ _('No passkey was selected. Try again or sign in with your password.') | tojson }});
       await verifyCredential(credential, controller.signal);
     } catch (e) {
       if (e.name === 'AbortError') return;
       if (e.name === 'NotAllowedError') {
-        showStatus(passwordRequired
+        showStatus(noPassword()
           ? {{ _('No passkey was selected, it was unavailable, or the request timed out. Try again.') | tojson }}
           : {{ _('No passkey was selected, it was unavailable, or the request timed out. Try again, or sign in with your email and password.') | tojson }});
       } else if (e.name === 'SecurityError') {
         showStatus({{ _('Passkey sign-in is blocked for this site. Check that you are using the configured Mailu hostname over HTTPS.') | tojson }});
       } else if (e.name === 'NotSupportedError') {
-        showStatus(passwordRequired
+        showStatus(noPassword()
           ? {{ _('This browser or device does not support passkey sign-in. Use a supported browser or device.') | tojson }}
           : {{ _('This browser or device does not support passkey sign-in. Use a supported browser or sign in with your password.') | tojson }});
       } else {
-        showStatus(e.message || (passwordRequired ? {{ _('Passkey sign-in failed. Try again.') | tojson }} : {{ _('Passkey sign-in failed. Try again or use your password.') | tojson }}));
+        showStatus(e.message || (noPassword() ? {{ _('Passkey sign-in failed. Try again.') | tojson }} : {{ _('Passkey sign-in failed. Try again or use your password.') | tojson }}));
       }
     } finally {
       if (activeAttempt && activeAttempt.id === id) {
@@ -175,13 +185,13 @@
     } catch (e) {
       if (e.name === 'AbortError') return;
       if (e.name === 'NotAllowedError') {
-        showStatus(passwordRequired
+        showStatus(noPassword()
           ? {{ _('No passkey was selected, it was unavailable, or the request timed out. Try again.') | tojson }}
           : {{ _('No passkey was selected, it was unavailable, or the request timed out. Try again, or sign in with your email and password.') | tojson }});
       } else if (e.name === 'SecurityError') {
         showStatus({{ _('Passkey sign-in is blocked for this site. Check that you are using the configured Mailu hostname over HTTPS.') | tojson }});
       } else if (e.name === 'NotSupportedError') {
-        showStatus(passwordRequired
+        showStatus(noPassword()
           ? {{ _('This browser or device does not support passkey sign-in. Use a supported browser or device.') | tojson }}
           : {{ _('This browser or device does not support passkey sign-in. Use a supported browser or sign in with your password.') | tojson }});
       } else {
