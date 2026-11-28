@@ -166,9 +166,9 @@ When a user adds their account in Thunderbird:
 5. Thunderbird receives a Mailu access token and refresh token, and uses
    ``XOAUTH2`` for IMAP and SMTP from then on.
 
-Users can review and revoke authorized mail apps in the Mailu account
-settings. Changing a mailbox password, or deprovisioning the mailbox through
-SCIM, revokes them.
+Users can review and revoke apps under *Authorized mail apps*. Changing the
+mailbox password or deleting the mailbox through SCIM revokes them, and a
+disabled mailbox cannot use its tokens.
 
 For clients without OAuth2 support (most phone mail apps, scanners, scripts),
 users sign in to the Mailu web interface through authentik and create an
@@ -296,13 +296,16 @@ from the provider page and check *Sync status* for errors.
 Prefer **deactivating** users in authentik. authentik sends ``active: false``,
 and Mailu disables the mailbox, which keeps its mail and blocks sign-in.
 
-**Deleting** a user in authentik, or removing them from the application's
-bindings, makes authentik send a SCIM ``DELETE``. Mailu then disables the
-mailbox, revokes its sessions, application tokens, OAuth2 grants and admin
-rights, and tombstones the SCIM identity. The mail stays on disk, but the
-address is reserved permanently: authentik cannot provision a mailbox with the
-same address again. If that happens by mistake, an administrator must clean
-up the mailbox in Mailu by hand.
+**Deleting** a user in authentik makes authentik send a SCIM ``DELETE``.
+authentik also deprovisions users that are no longer assigned to the
+application at the next sync; check in a test that this deactivates rather
+than deletes in your authentik version before relying on it. On ``DELETE``,
+Mailu disables the mailbox; revokes its sessions, application tokens, OAuth2
+grants and admin rights; clears forwarding, auto-reply and the aliases it
+owns; and tombstones the SCIM identity. The mail stays on disk, but the
+address is reserved permanently: authentik cannot provision a mailbox with
+the same address again. If that happens by mistake, an administrator must
+clean up the mailbox in Mailu by hand.
 
 Checking the setup
 ------------------
