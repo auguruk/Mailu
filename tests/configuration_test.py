@@ -45,7 +45,7 @@ def test_mysql_engine_uses_read_committed_and_preserves_options(
     'database_uri',
     [
         'sqlite:////data/main.db',
-        'postgresql://mailu:secret@database/mailu',
+        'postgresql+psycopg://mailu:secret@database/mailu',
     ],
 )
 def test_other_database_engines_keep_existing_options(
@@ -164,3 +164,22 @@ def test_mysql_binlog_preflight_rejects_only_active_statement_logging(
         '@@SESSION.binlog_format'
     )
     assert connection.cursor_instance.closed is True
+
+
+@pytest.mark.parametrize('uri', [
+    'postgresql://mailu:pw@db/mailu', 'postgres://mailu:pw@db/mailu',
+])
+def test_postgresql_urls_use_psycopg(monkeypatch, uri):
+    monkeypatch.setenv('SQLALCHEMY_DATABASE_URI', uri)
+    config = configuration.ConfigManager()
+    config.init_app(flask.Flask(__name__))
+    assert config.config['SQLALCHEMY_DATABASE_URI'] == 'postgresql+psycopg://mailu:pw@db/mailu'
+
+
+def test_postgresql_flavor_uses_psycopg(monkeypatch):
+    for key, value in {'DB_FLAVOR': 'postgresql', 'DB_USER': 'mailu', 'DB_PW': 'pw',
+                       'DB_HOST': 'db', 'DB_NAME': 'mailu'}.items():
+        monkeypatch.setenv(key, value)
+    config = configuration.ConfigManager()
+    config.init_app(flask.Flask(__name__))
+    assert config.config['SQLALCHEMY_DATABASE_URI'].startswith('postgresql+psycopg://mailu:pw@db/mailu')

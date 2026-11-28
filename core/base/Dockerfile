@@ -13,7 +13,7 @@ ARG MAILU_GID=1000
 RUN set -euxo pipefail \
   ; addgroup -Sg ${MAILU_GID} mailu \
   ; adduser -Sg ${MAILU_UID} -G mailu -h /app -g "mailu app" -s /bin/bash mailu \
-  ; apk add --no-cache bash ca-certificates curl python3 supervisor tzdata py3-psycopg-pyc py3-psycopg-c-pyc py3-mysqlclient-pyc \
+  ; apk add --no-cache bash ca-certificates curl python3 supervisor tzdata py3-psycopg py3-psycopg-pyc py3-psycopg-c py3-psycopg-c-pyc py3-mysqlclient py3-mysqlclient-pyc \
   ; ! [[ "$(apk --print-arch)" == x86_64 ]] \
     || apk add --no-cache --repository=http://dl-cdn.alpinelinux.org/alpine/edge/testing hardened-malloc
 
@@ -40,7 +40,7 @@ COPY requirements-build.txt ./
 
 RUN set -euxo pipefail \
   ; apk add --no-cache py3-pip \
-  ; python3 -m venv ${VIRTUAL_ENV} \
+  ; python3 -m venv --system-site-packages ${VIRTUAL_ENV} \
   ; ${VIRTUAL_ENV}/bin/pip install --no-cache-dir -r requirements-build.txt \
   ; apk del -r py3-pip \
   ; rm -f /tmp/*.pem

@@ -142,7 +142,7 @@ class ConfigManager:
 
     DB_TEMPLATES = {
         'sqlite': 'sqlite:////{SQLITE_DATABASE_FILE}?timeout=30',
-        'postgresql': 'postgresql://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
+        'postgresql': 'postgresql+psycopg://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
         'mysql': 'mysql+mysqlconnector://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
     }
 
@@ -199,6 +199,13 @@ class ConfigManager:
         if self.config['DB_FLAVOR']:
             template = self.DB_TEMPLATES[self.config['DB_FLAVOR']]
             self.config['SQLALCHEMY_DATABASE_URI'] = template.format(**self.config)
+
+        # The image provides psycopg (version 3). A URL without a driver would
+        # make SQLAlchemy look for psycopg2, which is not installed.
+        uri = self.config['SQLALCHEMY_DATABASE_URI'] or ''
+        for bare in ('postgresql://', 'postgres://'):
+            if uri.startswith(bare):
+                self.config['SQLALCHEMY_DATABASE_URI'] = 'postgresql+psycopg://' + uri[len(bare):]
 
         database_scheme = (
             self.config['SQLALCHEMY_DATABASE_URI']
