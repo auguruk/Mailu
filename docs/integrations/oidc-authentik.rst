@@ -227,6 +227,13 @@ to be enabled:
 
    API=true
    API_TOKEN=<long random value>
+   # Optional: defaults to OIDC_REQUIRED_DOMAINS.
+   SCIM_DOMAINS=example.com
+
+SCIM only sees and changes mailboxes and aliases in ``SCIM_DOMAINS`` (or, if
+that is unset, ``OIDC_REQUIRED_DOMAINS``). Everything else, including
+break-glass accounts, is invisible to authentik, so a misconfigured provider
+cannot disable or delete it.
 
 The SCIM endpoint authenticates with ``API_TOKEN``, the same token that grants
 full access to the Mailu REST API. Generate a dedicated, long random value,
@@ -378,10 +385,43 @@ Security notes
   signature, algorithm, issuer, audience, expiry, nonce and PKCE state. Keep
   ``OIDC_REQUIRE_EMAIL_VERIFIED=true`` and make ``email_verified`` true only
   for addresses that users cannot change themselves.
-* Keep at least one Mailu administrator in ``OIDC_BREAK_GLASS`` so that you
+* Keep at least one break-glass Mailu administrator (see below) so that you
   can still sign in if authentik is unavailable, and monitor its use.
+* authentik needs its own break-glass account too, with a local credential.
+  Mailu's break-glass account cannot help you repair authentik.
 * Authentication tokens and OAuth2 grants created before
   ``OIDC_REQUIRED_DOMAINS`` applied keep working. Review them under
   *Authentication tokens* and *Authorized mail apps* after you enable it.
 * Mailu applies its own required actions after an authentik login, such as
   mandatory passkey enrollment, in the same way as after a password login.
+
+Break-glass administrator
+-------------------------
+
+A break-glass account recovers Mailu when authentik is down, misconfigured or
+compromised. It should be a dedicated global administrator, not someone's
+everyday mailbox: Cyber Essentials asks for separate accounts for
+administration, and NCSC accepts accounts without single sign-on only when
+they are heavily monitored.
+
+The simplest layout is a domain that holds nothing but break-glass accounts
+and is in neither ``OIDC_REQUIRED_DOMAINS`` nor ``SCIM_DOMAINS``:
+
+* The domain does not need to exist on the internet. Use a name reserved for
+  private use, such as ``admin.internal`` or ``mailu.home.arpa``. Do not invent
+  a name under a public top-level domain; someone else may own it, and mail
+  that Mailu sends there would leave your server.
+* Create the administrator, for example ``breakglass@admin.internal``, and
+  turn off IMAP, POP3 and forwarding for it.
+* Give it a passkey with user verification, or a long password stored offline.
+* Welcome mails and notifications to it go nowhere useful. Monitor its use
+  through the admin log instead.
+* Sign in with it now and then, so that you know it still works.
+
+If break-glass administrators must live in a domain that requires single
+sign-on, list them in ``OIDC_BREAK_GLASS`` instead.
+
+Ordinary users do not need a break-glass exception: when authentik is down,
+mail apps keep working with their existing OAuth2 grants and authentication
+tokens. Only new web sign-ins wait for authentik to return.
+

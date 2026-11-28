@@ -165,6 +165,8 @@ def test_web_password_sign_in_is_refused_without_revealing_mailboxes(client, req
 
 
 def test_other_domains_and_break_glass_keep_password_sign_in(app, client, required, caplog):
+    required.global_admin = True
+    models.db.session.commit()
     app.config['OIDC_BREAK_GLASS'] = {required.email}
     rv = password_sign_in(client, required.email)
     assert rv.status_code == 302
@@ -302,6 +304,8 @@ def test_existing_setup_links_cannot_add_a_passkey_or_password(app, client, requ
 
 
 def test_setup_links_still_work_for_break_glass_and_other_domains(app, client, required):
+    required.global_admin = True
+    models.db.session.commit()
     app.config['OIDC_BREAK_GLASS'] = {required.email}
     assert client.get(f'/sso/account/setup/{issue_link(required)}').status_code == 200
 
@@ -372,3 +376,38 @@ def test_admin_ui_creates_sso_mailboxes_without_a_setup_link(app, client, requir
     assert models.AccountSetupToken.query.count() == 0
     with client.session_transaction() as session:
         assert 'new_account_setup_url' not in session
+
+
+# Break-glass only applies to enabled global administrators.
+
+def test_listing_an_ordinary_mailbox_does_not_exempt_it(app, client, required):
+    app.config['OIDC_BREAK_GLASS'] = {required.email}
+    rv = password_sign_in(client, required.email)
+    assert 'single sign-on' in rv.get_data(as_text=True)
+    with app.test_request_context():
+        assert sso_policy.sso_required(required)
+        assert not nginx.check_credentials(required, 'password', '203.0.113.5', 'web')
+
+
+def test_break_glass_problems_are_reported(app, required):
+    admin = models.User(localpart='root', domain=models.db.session.get(models.Domain, 'example.com'),
+                        global_admin=True, enabled=False)
+    admin.set_password('x')
+    models.db.session.add(admin)
+    models.db.session.commit()
+    app.config['OIDC_BREAK_GLASS'] = {required.email, admin.email, 'ghost@example.com'}
+    with app.test_request_context():
+        assert sso_policy.break_glass_problems() == [
+            'ghost@example.com does not exist',
+            'root@example.com is disabled',
+            'user@example.com is not a global administrator',
+        ]
+
+
+def test_scim_never_manages_listed_addresses(app, required):
+    from mailu import scim_scope
+    app.config['SCIM_DOMAINS'] = {'example.com'}
+    app.config['OIDC_BREAK_GLASS'] = {required.email}   # even though not an admin
+    with app.test_request_context():
+        assert not scim_scope.address_in_scope(required.email)
+        assert scim_scope.address_in_scope('other@example.com')

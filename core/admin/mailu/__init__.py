@@ -30,6 +30,17 @@ def create_app_from_config(config):
     utils.login.user_loader(utils.load_session_user)
     utils.proxy.init_app(app)
     utils.migrate.init_app(app, models.db)
+    if app.config.get('OIDC_ENABLED') and app.config.get('OIDC_BREAK_GLASS'):
+        from mailu import sso_policy
+        with app.app_context():
+            try:
+                problems = sso_policy.break_glass_problems()
+            except Exception:  # pylint: disable=broad-except
+                problems = []  # the database may not be migrated yet
+        for problem in problems:
+            app.logger.warning(
+                'OIDC_BREAK_GLASS: %s, so it must sign in through single sign-on', problem,
+            )
     if (app.config.get('OIDC_ENABLED') and not app.config.get('OIDC_REQUIRED_ACR')
             and not app.config.get('OIDC_REQUIRED_AMR')):
         app.logger.warning(

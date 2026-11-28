@@ -6,9 +6,10 @@ mailboxes must sign in to the web interface through the identity provider
 on the web sign-in form, for WebDAV, and for IMAP, POP3, SMTP and Sieve.
 Mail apps use OAuth2 or authentication tokens created after an SSO sign-in.
 
-``OIDC_BREAK_GLASS`` lists mailboxes that keep password sign-in, for use
-when the identity provider is unavailable. Every password sign-in by one of
-them is logged at WARNING so that it can be monitored.
+``OIDC_BREAK_GLASS`` lists global administrators that keep password sign-in,
+for use when the identity provider is unavailable. Other listed addresses
+are ignored, with a warning at startup. Every password sign-in by a
+break-glass account is logged at WARNING so that it can be monitored.
 
 A passkey sign-in with user verification also satisfies the policy when
 ``OIDC_ALLOW_PASSKEYS`` is on (the default), since it is phishing-resistant
@@ -36,7 +37,32 @@ def _setting_set(name):
 
 
 def is_break_glass(email):
-    return bool(email) and email.strip().lower() in _setting_set('OIDC_BREAK_GLASS')
+    """Whether this address is a break-glass account that keeps its password.
+
+    Only an enabled global administrator listed in OIDC_BREAK_GLASS counts:
+    break-glass exists to recover the service when the identity provider
+    fails, not to exempt ordinary mailboxes from multi-factor authentication.
+    """
+    if not email or email.strip().lower() not in _setting_set('OIDC_BREAK_GLASS'):
+        return False
+    from mailu import models
+    user = models.User.get(email.strip().lower())
+    return user is not None and user.enabled and user.global_admin
+
+
+def break_glass_problems():
+    """Describe OIDC_BREAK_GLASS entries that do not count as break-glass."""
+    from mailu import models
+    problems = []
+    for email in sorted(_setting_set('OIDC_BREAK_GLASS')):
+        user = models.User.get(email)
+        if user is None:
+            problems.append(f'{email} does not exist')
+        elif not user.global_admin:
+            problems.append(f'{email} is not a global administrator')
+        elif not user.enabled:
+            problems.append(f'{email} is disabled')
+    return problems
 
 
 def domain_requires_sso(domain_name):
