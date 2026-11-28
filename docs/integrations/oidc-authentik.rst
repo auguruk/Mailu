@@ -1,5 +1,5 @@
 Single sign-on and provisioning with authentik
-=============================================
+==============================================
 
 This guide connects Mailu to `authentik <https://goauthentik.io>`_ so that:
 
@@ -370,11 +370,183 @@ address is reserved permanently: authentik cannot provision a mailbox with
 the same address again. If that happens by mistake, an administrator must
 clean up the mailbox in Mailu by hand.
 
+Part 4: moving existing mailboxes to authentik
+----------------------------------------------
+
+This part is for a Mailu server whose mailboxes existed before single
+sign-on. Move one domain at a time, starting with a small one.
+
+Mailu never hands an existing mailbox to SCIM by itself. When authentik tries
+to create a user whose address already exists, Mailu answers ``409 Address
+already exists`` and changes nothing. authentik's discovery would make the
+match, but it also deletes mailboxes (see 3.4), so keep it off and link the
+existing mailboxes to their authentik users as described in 4.3.
+
+4.1 Prepare
+~~~~~~~~~~~
+
+Nothing in this step changes Mailu or authentik.
+
+* Export the configuration (``flask mailu config-export --output-file
+  backup.yaml``) and list the mailboxes and aliases in the domain.
+* Sort the mailboxes into people, who will sign in through authentik, and
+  everything else: shared mailboxes, scanners, applications and scripts that
+  send mail (see 4.5).
+* Look for addresses that are both a mailbox and an alias, and resolve them
+  first.
+* Set up a break-glass administrator outside the domain (see *Break-glass
+  administrator* below) and check that you can sign in with it.
+* Make sure ``SCIM_DOMAINS`` is set explicitly. If it is unset, SCIM follows
+  ``OIDC_REQUIRED_DOMAINS``, and a domain would come into the SCIM scope at the
+  same moment that its passwords stop working.
+
+4.2 Create the users in authentik
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+* Create an authentik user for each person, through the API or an import, with
+  username and email set to the Mailu address. Use lower case, as Mailu does.
+* Do not set or copy passwords. Send each user an enrollment or recovery link
+  so that they set their own password and MFA (a passkey or an authenticator
+  app).
+* Do not add the users to the mail users group yet.
+* For each alias that authentik should manage, create a group with the
+  ``mailu_alias`` attribute (see 3.3). Then hand the alias over to SCIM with
+  ``flask mailu scim-group-adopt <alias>`` on the admin container.
+
+4.3 Link the users to their mailboxes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+1. Turn on *Dry run* in the ``Mailu SCIM`` provider. authentik then
+   calculates changes without sending them, so nothing reaches Mailu during
+   this step.
+2. Add the domain to ``SCIM_DOMAINS`` and restart the admin container.
+3. Add the domain's users to the mail users group.
+4. Link each authentik user and group to the Mailu resource with the same
+   address. The script below reads the URL and token from the provider. By
+   default it only reports what it would do; run it with ``APPLY=1`` to create
+   the links. Run it inside the authentik worker:
+
+   .. code-block:: bash
+
+      docker exec -i -e DOMAIN=example.com -e MAIL_GROUP=mail-users \
+          authentik-worker-1 ak shell < mailu-scim-link.py
+
+   ``mailu-scim-link.py``:
+
+   .. code-block:: python
+
+      import os
+      import requests
+      from authentik.core.models import Group
+      from authentik.providers.scim.models import SCIMProvider, SCIMProviderGroup, SCIMProviderUser
+
+      DOMAIN = os.environ["DOMAIN"].strip().lower()
+      APPLY = os.environ.get("APPLY") == "1"
+      provider = SCIMProvider.objects.get(name=os.environ.get("PROVIDER", "Mailu SCIM"))
+      # Use the provider's own URL, token and certificate setting.
+      URL = provider.url.rstrip("/")
+      HEADERS = {"Authorization": f"Bearer {provider.token}"}
+      VERIFY = provider.verify_certificates
+      mail_users = Group.objects.get(name=os.environ["MAIL_GROUP"])
+
+
+      def mailu_id(collection, attribute, value):
+          response = requests.get(f"{URL}/{collection}", headers=HEADERS, verify=VERIFY, timeout=30,
+                                  params={"filter": f'{attribute} eq "{value}"'})
+          response.raise_for_status()
+          resources = response.json().get("Resources", [])
+          return resources[0]["id"] if resources else None
+
+
+      def link(model, field, obj, label, scim_id):
+          existing = model.objects.filter(provider=provider, **{field: obj}).first()
+          if scim_id is None:
+              print(f"new      {label}: no Mailu resource, authentik will create it")
+          elif existing and existing.scim_id == scim_id:
+              print(f"linked   {label}")
+          elif existing:
+              print(f"CONFLICT {label}: linked to {existing.scim_id}, Mailu has {scim_id}")
+          else:
+              print(f"{'link' if APPLY else 'to link'}  {label} -> {scim_id}")
+              if APPLY:
+                  model.objects.create(provider=provider, scim_id=scim_id, attributes={}, **{field: obj})
+
+
+      for user in mail_users.users.filter(email__iendswith="@" + DOMAIN).order_by("email"):
+          link(SCIMProviderUser, "user", user, user.email, mailu_id("Users", "userName", user.email.lower()))
+
+      for group in Group.objects.filter(attributes__mailu_alias__iendswith="@" + DOMAIN).order_by("name"):
+          alias = group.attributes["mailu_alias"].strip().lower()
+          response = requests.get(f"{URL}/Groups", headers=HEADERS, verify=VERIFY, timeout=30, params={"count": 1000})
+          response.raise_for_status()
+          found = [r["id"] for r in response.json().get("Resources", [])
+                   if r.get("https://mailu.io/schemas/scim/2.0/Group", {}).get("aliasAddress") == alias]
+          link(SCIMProviderGroup, "group", group, f"group {group.name} ({alias})", found[0] if found else None)
+
+      if not APPLY:
+          print("Dry run: nothing was changed. Set APPLY=1 to create the links.")
+
+   Each line of the report is one of:
+
+   * ``to link`` / ``link``: an existing mailbox or alias for this user or
+     group; the link is made with ``APPLY=1``.
+   * ``linked``: already linked.
+   * ``new``: no mailbox with this address. authentik will create one.
+     Check that this is intended, and not a misspelt address.
+   * ``CONFLICT``: linked to a different Mailu resource. Fix it by hand
+     before going on.
+
+5. Run a sync with dry run still on and read *Sync status*. Linked users and
+   groups should only show updates. A *create* for an address that has a
+   mailbox means the link is missing; a *delete* means something is wrong.
+   Stop and investigate either.
+6. Turn dry run off and sync. Check in Mailu that the mailboxes are still
+   enabled and the aliases still have their members.
+
+4.4 Require single sign-on
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Users can now sign in through authentik, but their passwords still work.
+Before you take that away:
+
+* Tell users that their mail apps must be added again with OAuth2 (see
+  Part 2). Apps without OAuth2 need an application token.
+* Have them sign in to the web interface through authentik once, so that you
+  know their authentik account and MFA work.
+
+Then add the domain to ``OIDC_REQUIRED_DOMAINS`` and restart the admin
+container. From then on, the domain's passwords stop working for web sign-in,
+IMAP, POP3, SMTP and WebDAV, and existing password sessions end. Review the
+application tokens and OAuth2 grants created before this point (see *Security
+notes*).
+
+4.5 Mailboxes that are not people
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A mailbox in a domain that requires single sign-on cannot use its password,
+even if authentik does not know it. For a scanner, application or shared
+mailbox, either:
+
+* give it an application token, limited to the IP addresses that use it; or
+* move it to a domain that does not require single sign-on.
+
+Shared mailboxes are usually better as aliases (authentik groups) that
+deliver to their members.
+
+4.6 After the move
+~~~~~~~~~~~~~~~~~~
+
+authentik is now the source of truth for the domain. Create, rename,
+deactivate and delete users there, not in Mailu: authentik sends its own
+values again at the next sync. Mailboxes that authentik has not linked,
+mailboxes in domains outside ``SCIM_DOMAINS`` and break-glass accounts are
+never changed by SCIM.
+
 Checking the setup
 ------------------
 
-1. Browser: open ``https://mail.example.com/sso/login`` and select *Sign in
-   with OpenID Connect*. A failed login shows *OpenID Connect login failed*;
+1. Browser: open ``https://mail.example.com/sso/login``, enter an address in
+   an SSO domain and select *Continue*. A failed login shows *OpenID Connect login failed*;
    the admin container log says why (``docker compose logs admin``), for
    example ``email is not verified`` (see 1.1) or ``user does not exist``.
 2. Provisioning: create a test user in authentik with an address in a Mailu
