@@ -14,7 +14,7 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.http import unquote_etag
 
 from . import common
-from .. import models, utils
+from .. import models, scim_scope, utils
 
 
 SCIM_USER_SCHEMA = 'urn:ietf:params:scim:schemas:core:2.0:User'
@@ -869,6 +869,8 @@ def _get_user(user_id):
     )
     if resource is None or resource.id != user_id:
         return None
+    if resource.user is None or not scim_scope.address_in_scope(resource.user.email):
+        return None
     return resource
 
 
@@ -908,6 +910,9 @@ def _get_scim_for_update(resource_id, resource_type):
         raise models.ScimIdentityError(
             f'Active SCIM {resource_type} {resource_id!r} has no live target'
         )
+    if not scim_scope.address_in_scope(target_id):
+        # Outside the SCIM scope: behave as if the resource did not exist.
+        return None
     return resource
 
 
@@ -955,6 +960,8 @@ def _get_group(group_id):
         .one_or_none()
     )
     if resource is None or resource.id != group_id:
+        return None
+    if resource.alias is None or not scim_scope.address_in_scope(resource.alias.email):
         return None
     return resource
 
@@ -1040,6 +1047,34 @@ def _external_destinations(value):
     return destinations, None
 
 
+def _replace_scoped_group_graph(resource, *, member_ids, external_destinations):
+    """Replace a Group's graph, refusing members outside the SCIM scope.
+
+    An out-of-scope member is reported exactly like a missing one, so the
+    response does not reveal that the mailbox or alias exists.
+    """
+    ids = list(dict.fromkeys(member_ids or ()))
+    for start in range(0, len(ids), 500):
+        chunk = ids[start:start + 500]
+        for member_id, user_email, alias_email in models.db.session.execute(
+            sqlalchemy.select(
+                models.ScimResource.id,
+                models.ScimResource.user_email,
+                models.ScimResource.alias_email,
+            ).where(models.ScimResource.id.in_(chunk))
+        ):
+            target = user_email or alias_email
+            if target and not scim_scope.address_in_scope(target):
+                raise models.ScimGraphError(
+                    f'SCIM member {member_id!r} is not an active resource'
+                )
+    models.replace_scim_group_graph(
+        resource,
+        member_ids=member_ids,
+        external_destinations=external_destinations,
+    )
+
+
 def _make_group_resource(resource):
     group = resource.alias
     members = []
@@ -1087,6 +1122,8 @@ def _make_group_resource(resource):
 def _validate_alias_domain(email, *, for_update=False):
     if not validators.email(email):
         return None, _scim_error(400, f'{email!r} is not a valid email address', 'invalidValue')
+    if not scim_scope.address_in_scope(email):
+        return None, _scim_error(403, f'{email!r} is outside the domains SCIM may manage')
     localpart, domain_name = email.rsplit('@', 1)
     if for_update:
         domain, error = _locked_resource(models.Domain, domain_name)
@@ -1362,6 +1399,8 @@ def _patch_group(resource, data):
 def _validate_user_domain(email, *, for_update=False):
     if not validators.email(email):
         return None, _scim_error(400, f'{email!r} is not a valid email address', 'invalidValue')
+    if not scim_scope.address_in_scope(email):
+        return None, _scim_error(403, f'{email!r} is outside the domains SCIM may manage')
     localpart, domain_name = email.rsplit('@', 1)
     if for_update:
         domain, error = _locked_resource(models.Domain, domain_name)
@@ -1928,6 +1967,7 @@ def _list_groups_response():
             models.Alias,
             models.ScimResource.alias_email == models.Alias._email,
         )
+        .filter(scim_scope.query_filter(models.Alias))
         .options(
             contains_eager(models.ScimResource.alias),
             *_GROUP_READ_OPTIONS,
@@ -2018,7 +2058,7 @@ def _create_group_response(data):
             resource_id=models.new_scim_id(),
             external_id=replacement['externalId'],
         )
-        models.replace_scim_group_graph(
+        _replace_scoped_group_graph(
             resource,
             member_ids=replacement['members'],
             external_destinations=replacement['externalDestinations'],
@@ -2090,7 +2130,7 @@ def _replace_group_response(
         models.permit_scim_managed_alias_edit(resource.alias)
         resource.alias.comment = replacement['displayName']
         resource.external_id = replacement['externalId']
-        models.replace_scim_group_graph(
+        _replace_scoped_group_graph(
             resource,
             member_ids=replacement['members'],
             external_destinations=replacement['externalDestinations'],
@@ -2156,7 +2196,7 @@ def _patch_group_response(
         models.permit_scim_managed_alias_edit(resource.alias)
         resource.alias.comment = replacement['displayName']
         resource.external_id = replacement['externalId']
-        models.replace_scim_group_graph(
+        _replace_scoped_group_graph(
             resource,
             member_ids=replacement['members'],
             external_destinations=replacement['externalDestinations'],
@@ -2284,6 +2324,7 @@ def list_users():
             models.User,
             models.ScimResource.user_email == models.User._email,
         )
+        .filter(scim_scope.query_filter(models.User))
         .options(contains_eager(models.ScimResource.user))
         .order_by(models.ScimResource.id)
     )
@@ -2341,6 +2382,10 @@ def _create_user_response(data):
         return error
     if not email:
         return _scim_error(400, 'userName is required', 'invalidValue')
+    if not scim_scope.address_in_scope(email):
+        # Checked before any lookup, so the answer does not reveal whether
+        # the address exists.
+        return _scim_error(403, f'{email!r} is outside the domains SCIM may manage')
     external_id, error = _external_id_value(data, replacing=True)
     if error:
         return error

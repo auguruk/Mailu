@@ -81,6 +81,8 @@ DEFAULT_CONFIG = {
     'AUTH_REQUIRE_TOKENS': True,
     'API': False,
     'API_TOKEN': None,
+    # Domains the SCIM API may manage (comma-separated, "*" for all); see mailu.scim_scope.
+    'SCIM_DOMAINS': '',
     'FULL_TEXT_SEARCH': 'en',
     'FULL_TEXT_SEARCH_ATTACHMENTS': False,
     'LOG_LEVEL': 'INFO',
@@ -201,6 +203,7 @@ class ConfigManager:
         self.config['AUTH_RATELIMIT_IP_V6_MASK'] = int(self.config['AUTH_RATELIMIT_IP_V6_MASK'])
         self.config['AUTH_RATELIMIT_EXEMPTION'] = set(ipaddress.ip_network(cidr, False) for cidr in (cidr.strip() for cidr in self.config['AUTH_RATELIMIT_EXEMPTION'].split(',')) if cidr)
         self.config['MESSAGE_RATELIMIT_EXEMPTION'] = set([s for s in self.config['MESSAGE_RATELIMIT_EXEMPTION'].lower().replace(' ', '').split(',') if s])
+        self.config['SCIM_DOMAINS'] = set([s for s in str(self.config['SCIM_DOMAINS'] or '').lower().replace(' ', '').split(',') if s])
         hostnames = [host.strip() for host in self.config['HOSTNAMES'].split(',')]
         self.config['HOSTNAMES'] = ','.join(hostnames)
         self.config['HOSTNAME'] = hostnames[0]

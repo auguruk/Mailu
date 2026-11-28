@@ -63,6 +63,24 @@ The SCIM endpoint uses the same bearer token as the REST API::
 
   Authorization: Bearer <API_TOKEN>
 
+Because that token is also the administrator token for the REST API, SCIM is
+limited to the domains that the identity provider should manage:
+
+* ``SCIM_DOMAINS`` lists them, comma-separated (``*`` for every domain).
+* If it is unset and OIDC is enabled, the domains in ``OIDC_REQUIRED_DOMAINS``
+  are used.
+* With neither, SCIM can see and change nothing.
+* Break-glass accounts (``OIDC_BREAK_GLASS``) are never in scope, so the
+  identity provider cannot disable or delete them.
+
+Mailboxes and aliases outside the scope are treated as if they did not exist:
+lists and ``userName`` or ``displayName`` filters leave them out, and reading,
+replacing, patching or deleting them returns ``404``. Creating a User or Group
+outside the scope returns ``403``, and an out-of-scope Group member is refused
+like a missing one. This stops a misconfigured identity provider, for example
+one that matches existing mailboxes by address, from changing mailboxes it
+does not own.
+
 Supported SCIM resources:
 
 * ``/ServiceProviderConfig``
