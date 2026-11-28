@@ -69,10 +69,18 @@ def provider_config():
     token_endpoint = app.config.get('OIDC_TOKEN_ENDPOINT') or data.get('token_endpoint')
     userinfo_endpoint = app.config.get('OIDC_USERINFO_ENDPOINT') or data.get('userinfo_endpoint')
     jwks_uri = app.config.get('OIDC_JWKS_URI') or data.get('jwks_uri')
-    issuer = app.config.get('OIDC_ISSUER') or data.get('issuer')
+    end_session_endpoint = app.config.get('OIDC_END_SESSION_ENDPOINT') or data.get('end_session_endpoint')
+    configured_issuer = app.config.get('OIDC_ISSUER')
+    issuer = configured_issuer or data.get('issuer')
 
     if not authorization_endpoint or not token_endpoint or not userinfo_endpoint or not jwks_uri:
         raise RuntimeError('OIDC is enabled but provider endpoints are incomplete')
+    # Every ID token's "iss" is checked against this, so it must be known.
+    if not issuer:
+        raise RuntimeError('OIDC is enabled but the issuer is unknown: set OIDC_ISSUER or OIDC_DISCOVERY_URL')
+    # OpenID Connect Discovery 1.0, section 4.3: the document must describe the expected issuer.
+    if configured_issuer and data.get('issuer') and data['issuer'] != configured_issuer:
+        raise RuntimeError(f'OIDC discovery issuer {data["issuer"]!r} does not match OIDC_ISSUER')
 
     return {
         'authorization_endpoint': authorization_endpoint,
@@ -80,6 +88,7 @@ def provider_config():
         'userinfo_endpoint': userinfo_endpoint,
         'jwks_uri': jwks_uri,
         'issuer': issuer,
+        'end_session_endpoint': end_session_endpoint,
     }
 
 
@@ -181,11 +190,19 @@ def exchange_code(code):
     return response.json()
 
 
-def fetch_jwks(jwks_uri):
+# A token signed with an unknown key makes Mailu fetch the keys again, at
+# most this often, so that forged key IDs cannot be used to flood the provider.
+JWKS_REFRESH_INTERVAL = 60
+
+
+def fetch_jwks(jwks_uri, force=False):
     cached = app.config.get('_OIDC_JWKS_CACHE')
     now = time.time()
-    if cached and cached['uri'] == jwks_uri and cached['expires_at'] > now:
-        return cached['jwks']
+    if cached and cached['uri'] == jwks_uri:
+        if not force and cached['expires_at'] > now:
+            return cached['jwks']
+        if force and cached.get('fetched_at', 0) + JWKS_REFRESH_INTERVAL > now:
+            return cached['jwks']
 
     response = requests.get(jwks_uri, headers={'Accept': 'application/json'}, timeout=10)
     response.raise_for_status()
@@ -193,6 +210,7 @@ def fetch_jwks(jwks_uri):
     app.config['_OIDC_JWKS_CACHE'] = {
         'uri': jwks_uri,
         'jwks': jwks,
+        'fetched_at': now,
         'expires_at': now + int(app.config.get('OIDC_JWKS_CACHE_SECONDS') or 3600),
     }
     return jwks
@@ -276,7 +294,7 @@ def _validate_jwt_claims(claims):
     leeway = int(app.config.get('OIDC_CLOCK_SKEW_SECONDS') or 60)
     client_id = app.config['OIDC_CLIENT_ID']
 
-    if config.get('issuer') and claims.get('iss') != config['issuer']:
+    if not config.get('issuer') or claims.get('iss') != config['issuer']:
         raise ValueError('invalid JWT issuer')
 
     aud = claims.get('aud')
@@ -314,6 +332,9 @@ def validate_id_token(id_token):
 
     config = provider_config()
     jwks = fetch_jwks(config['jwks_uri'])
+    if not any(_jwk_matches(header, jwk) for jwk in jwks.get('keys', [])):
+        # The provider may have rotated its signing keys since they were cached.
+        jwks = fetch_jwks(config['jwks_uri'], force=True)
     _verify_signature(header, signing_input, signature, jwks)
     _validate_jwt_claims(claims)
     return claims
@@ -362,10 +383,18 @@ def _user_from_email(email):
 
 
 def merge_userinfo_claims(id_token_claims, userinfo_claims):
-    if userinfo_claims.get('sub') and id_token_claims.get('sub') != userinfo_claims.get('sub'):
-        raise ValueError('UserInfo subject does not match ID token subject')
-    claims = dict(id_token_claims)
-    claims.update(userinfo_claims)
+    """Combine the claims, as OpenID Connect Core 1.0 section 5.3.2 requires.
+
+    The UserInfo response must name the same subject as the ID token. It can
+    only add claims: the signed ID token's own claims, such as ``email`` and
+    ``email_verified``, are never replaced by the unsigned response.
+    """
+    if not isinstance(userinfo_claims, dict):
+        raise ValueError('UserInfo response is not a JSON object')
+    if not userinfo_claims.get('sub') or userinfo_claims['sub'] != id_token_claims.get('sub'):
+        raise ValueError('UserInfo subject is missing or does not match the ID token subject')
+    claims = dict(userinfo_claims)
+    claims.update(id_token_claims)
     return claims
 
 
@@ -395,6 +424,35 @@ def login_user_from_claims(claims):
         return None
     flask.current_app.logger.info('OIDC login succeeded for %s', email)
     return user
+
+
+SESSION_ID_TOKEN_KEY = 'oidc_id_token'
+
+
+def logout_url(session, after_logout):
+    """The provider's end-session URL for a session signed in through OIDC.
+
+    Logging out of Mailu then also ends the provider session, so the next
+    sign-in asks for credentials and MFA again. Returns None when the session
+    was not made through OIDC or the provider has no end-session endpoint.
+    """
+    id_token = session.get(SESSION_ID_TOKEN_KEY)
+    if not id_token or sso_policy.session_method(session) != sso_policy.METHOD_OIDC:
+        return None
+    try:
+        endpoint = provider_config().get('end_session_endpoint')
+    except Exception:
+        flask.current_app.logger.exception('OIDC logout: provider configuration unavailable')
+        return None
+    if not endpoint:
+        return None
+    params = {
+        'id_token_hint': id_token,
+        'client_id': app.config['OIDC_CLIENT_ID'],
+        'post_logout_redirect_uri': after_logout,
+    }
+    separator = '&' if '?' in endpoint else '?'
+    return f'{endpoint}{separator}{urlencode(params)}'
 
 
 def validate_callback_state():
@@ -500,6 +558,8 @@ def handle_callback():
 
     if not user:
         return login_failed(_('OpenID Connect login failed'))
+    # Sent back to the provider on logout as id_token_hint.
+    flask.session[SESSION_ID_TOKEN_KEY] = id_token
 
     destination = flask.session.pop('oidc_destination', None) or app.config['WEB_ADMIN']
     signin.clear()

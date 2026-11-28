@@ -219,7 +219,9 @@ def test_oidc_callback_accepts_es256_id_token(app, client, monkeypatch):
         'access_token': 'access-token',
         'id_token': signed_es256_id_token(private_key, id_token_claims(app, client, user.email)),
     }))
-    monkeypatch.setattr(oidc.requests, 'get', lambda *args, **kwargs: FakeResponse(jwks))
+    monkeypatch.setattr(oidc.requests, 'get', lambda url, *args, **kwargs: FakeResponse(
+        jwks if url == app.config['OIDC_JWKS_URI']
+        else {'sub': user.email, 'email': user.email, 'email_verified': True}))
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
@@ -241,7 +243,9 @@ def test_oidc_callback_accepts_eddsa_id_token(app, client, monkeypatch):
         'access_token': 'access-token',
         'id_token': signed_eddsa_id_token(private_key, id_token_claims(app, client, user.email)),
     }))
-    monkeypatch.setattr(oidc.requests, 'get', lambda *args, **kwargs: FakeResponse(jwks))
+    monkeypatch.setattr(oidc.requests, 'get', lambda url, *args, **kwargs: FakeResponse(
+        jwks if url == app.config['OIDC_JWKS_URI']
+        else {'sub': user.email, 'email': user.email, 'email_verified': True}))
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
@@ -309,7 +313,9 @@ def test_oidc_callback_rejects_bad_jwt_signature(app, client, monkeypatch):
         'access_token': 'access-token',
         'id_token': signed_id_token(signing_key, id_token_claims(app, client, user.email)),
     }))
-    monkeypatch.setattr(oidc.requests, 'get', lambda *args, **kwargs: FakeResponse(jwks))
+    monkeypatch.setattr(oidc.requests, 'get', lambda url, *args, **kwargs: FakeResponse(
+        jwks if url == app.config['OIDC_JWKS_URI']
+        else {'sub': user.email, 'email': user.email, 'email_verified': True}))
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
@@ -331,7 +337,9 @@ def test_oidc_callback_rejects_bad_nonce(app, client, monkeypatch):
         'access_token': 'access-token',
         'id_token': signed_id_token(private_key, id_token_claims(app, client, user.email, nonce='wrong')),
     }))
-    monkeypatch.setattr(oidc.requests, 'get', lambda *args, **kwargs: FakeResponse(jwks))
+    monkeypatch.setattr(oidc.requests, 'get', lambda url, *args, **kwargs: FakeResponse(
+        jwks if url == app.config['OIDC_JWKS_URI']
+        else {'sub': user.email, 'email': user.email, 'email_verified': True}))
 
     login = client.get('/sso/oidc/login')
     state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]

@@ -112,6 +112,7 @@ DEFAULT_CONFIG = {
     'OIDC_TOKEN_ENDPOINT': '',
     'OIDC_USERINFO_ENDPOINT': '',
     'OIDC_JWKS_URI': '',
+    'OIDC_END_SESSION_ENDPOINT': '',
     'OIDC_CLIENT_ID': '',
     'OIDC_CLIENT_SECRET': '',
     'OIDC_CLIENT_AUTH_METHOD': 'client_secret_basic',
