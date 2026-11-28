@@ -252,6 +252,8 @@ def test_oidc_callback_rejects_hs256_id_token(app, client, monkeypatch):
     configure_oidc(app)
     app.config['OIDC_JWT_ALGORITHMS'] = {'HS256', 'RS256'}
     user = create_domain_and_user()
+    login = client.get('/sso/oidc/login')
+    state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
     header = {'typ': 'JWT', 'alg': 'HS256', 'kid': 'symmetric'}
     claims = id_token_claims(app, client, user.email)
     signing_input = '.'.join([
@@ -266,8 +268,6 @@ def test_oidc_callback_rejects_hs256_id_token(app, client, monkeypatch):
     }))
     monkeypatch.setattr(oidc.requests, 'get', lambda *args, **kwargs: FakeResponse({'keys': []}))
 
-    login = client.get('/sso/oidc/login')
-    state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
     rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
 
     assert rv.status_code == 302
