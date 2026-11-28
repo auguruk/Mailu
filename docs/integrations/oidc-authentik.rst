@@ -97,6 +97,11 @@ flow or prompt stage, so check that first.
 * Client type: **Confidential**.
 * Redirect URIs: *Strict*, ``https://mail.example.com/sso/oidc/callback``.
   Add one entry per hostname that users browse to.
+* Post logout redirect URIs: *Strict*, ``https://mail.example.com/sso/login``,
+  one per hostname. When a user logs out of Mailu, Mailu also ends their
+  authentik session and asks authentik to send them back here. Without this
+  entry authentik ends the session but stays on its own page; with a
+  different entry, authentik refuses the logout request.
 * Signing key: an asymmetric key, for example *authentik Self-signed
   Certificate*. Without a signing key authentik signs ID tokens with
   ``HS256``, which Mailu rejects. Mailu accepts ``EdDSA``, ``ES256`` and
@@ -219,6 +224,15 @@ users sign in to the Mailu web interface through authentik and create an
 **application token** under *Authentication tokens*. That token is used as the
 password. It does not pass through authentik's MFA, so restrict it with the
 token's allowed IP ranges where possible.
+
+Tokens and OAuth2 grants record how the session that created them signed in.
+For a mailbox that must use single sign-on, only those created after an
+authentik sign-in (or a passkey sign-in with user verification) work. Tokens
+created from a password session, through the REST API, or before the mailbox
+had to use single sign-on are refused, and so are OAuth2 grants approved from
+such a session. Tokens for these mailboxes must expire, after at most one
+year; the token list shows the expiry date and marks tokens that can no
+longer be used.
 
 Part 3: provisioning with SCIM
 ------------------------------
@@ -509,16 +523,19 @@ Nothing in this step changes Mailu or authentik.
 Users can now sign in through authentik, but their passwords still work.
 Before you take that away:
 
-* Tell users that their mail apps must be added again with OAuth2 (see
-  Part 2). Apps without OAuth2 need an application token.
-* Have them sign in to the web interface through authentik once, so that you
+* Have users sign in to the web interface through authentik once, so that you
   know their authentik account and MFA work.
+* While signed in that way, they set up their mail apps again: with OAuth2
+  (see Part 2), or with a new application token for apps without OAuth2.
+  These keep working after the switch, because they were created from an
+  authentik sign-in.
 
 Then add the domain to ``OIDC_REQUIRED_DOMAINS`` and restart the admin
 container. From then on, the domain's passwords stop working for web sign-in,
-IMAP, POP3, SMTP and WebDAV, and existing password sessions end. Review the
-application tokens and OAuth2 grants created before this point (see *Security
-notes*).
+IMAP, POP3, SMTP and WebDAV, and existing password sessions end. Application
+tokens and OAuth2 grants created any other way stop working at the same
+time, including every one created before the move; mail apps still using
+them fail to sign in until they are set up again.
 
 4.5 Mailboxes that are not people
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -527,7 +544,11 @@ A mailbox in a domain that requires single sign-on cannot use its password,
 even if authentik does not know it. For a scanner, application or shared
 mailbox, either:
 
-* give it an application token, limited to the IP addresses that use it; or
+* give it an application token, limited to the IP addresses that use it.
+  An administrator who signed in through authentik creates it on the
+  mailbox's *Authentication tokens* page; tokens created by a break-glass
+  administrator or through the REST API are refused. It expires after at
+  most a year, so note when to replace it; or
 * move it to a domain that does not require single sign-on.
 
 Shared mailboxes are usually better as aliases (authentik groups) that
@@ -567,9 +588,11 @@ Security notes
   can still sign in if authentik is unavailable, and monitor its use.
 * authentik needs its own break-glass account too, with a local credential.
   Mailu's break-glass account cannot help you repair authentik.
-* Authentication tokens and OAuth2 grants created before
-  ``OIDC_REQUIRED_DOMAINS`` applied keep working. Review them under
-  *Authentication tokens* and *Authorized mail apps* after you enable it.
+* Application tokens and OAuth2 grants only work for a mailbox that requires
+  single sign-on if they were created from an authentik or verified passkey
+  sign-in. Older ones stop working when ``OIDC_REQUIRED_DOMAINS`` applies, so
+  a credential made before MFA cannot outlive it. Tokens for these
+  mailboxes expire after at most a year.
 * Mailu applies its own required actions after an authentik login, such as
   mandatory passkey enrollment, in the same way as after a password login.
 
