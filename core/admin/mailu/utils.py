@@ -910,6 +910,8 @@ def check_credentials_for_api(user, password, ip):
     if is_app_token(password):
         for token in user.tokens:
             if token.check_password(password):
+                if token.unusable_reason():
+                    return False
                 if not token.ip or is_ip_in_subnet(ip, token.ip):
                     return True
                 else:

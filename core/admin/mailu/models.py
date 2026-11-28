@@ -1418,6 +1418,23 @@ class Token(Base):
         backref=db.backref('tokens', cascade='all, delete-orphan'))
     password = db.Column(db.String(255), nullable=False)
     ip = db.Column(CommaSeparatedList, nullable=True, default=list)
+    # How the session that created the token signed in (see mailu.sso_policy).
+    auth_method = db.Column(db.String(32), nullable=True)
+    # Last day on which the token works; None for no expiry.
+    expires_at = db.Column(db.Date, nullable=True)
+
+    @property
+    def expired(self):
+        return self.expires_at is not None and self.expires_at < date.today()
+
+    def unusable_reason(self):
+        """Why this token may not be used now, or None if it may."""
+        from mailu import sso_policy
+        if self.expired:
+            return 'expired'
+        if not sso_policy.credential_allowed(self.user, self.auth_method):
+            return 'single sign-on required'
+        return None
 
     def check_password(self, password):
         """ verifies password against stored hash
@@ -1454,6 +1471,8 @@ class OAuth2AuthorizationCode(Base):
     scope = db.Column(db.String(255), nullable=False)
     code_challenge = db.Column(db.String(128), nullable=False)
     expires_at = db.Column(db.Integer, nullable=False, index=True)
+    # How the consenting session signed in (see mailu.sso_policy).
+    auth_method = db.Column(db.String(32), nullable=True)
 
 
 class OAuth2Grant(Base):
@@ -1475,6 +1494,8 @@ class OAuth2Grant(Base):
     refresh_expires_at = db.Column(db.Integer, nullable=True, index=True)
     client_name = db.Column(db.String(120), nullable=False, default='Mail app')
     last_refresh_at = db.Column(db.Integer, nullable=True)
+    # How the session that approved the grant signed in (see mailu.sso_policy).
+    auth_method = db.Column(db.String(32), nullable=True)
 
     @property
     def access_expiration(self):

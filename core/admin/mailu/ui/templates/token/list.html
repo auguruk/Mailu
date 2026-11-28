@@ -25,6 +25,7 @@
     <th>{% trans %}ID{% endtrans %}</th>
     <th>{% trans %}Comment{% endtrans %}</th>
     <th>{% trans %}Authorized IP{% endtrans %}</th>
+    <th>{% trans %}Expires{% endtrans %}</th>
     <th>{% trans %}Created{% endtrans %}</th>
     <th>{% trans %}Last edit{% endtrans %}</th>
   </tr>
@@ -36,8 +37,9 @@
       <a href="{{ url_for('.token_delete', token_id=token.id) }}" title="{% trans %}Delete{% endtrans %}"><i class="fa-solid fa-trash"></i></a>
     </td>
     <td>{{ token.id }}</td>
-    <td>{{ token.comment }}</td>
+    <td>{{ token.comment }}{% set reason = token.unusable_reason() %}{% if reason == 'expired' %} <span class="badge text-bg-secondary">{% trans %}Expired{% endtrans %}</span>{% elif reason %} <span class="badge text-bg-warning" title="{% trans %}Created before single sign-on was required, or by a sign-in that does not meet it. Create a new token after signing in with single sign-on.{% endtrans %}">{% trans %}Not usable{% endtrans %}</span>{% endif %}</td>
     <td>{{ token.ip | join(', ') or "any" }}</td>
+    <td data-sort="{{ token.expires_at or '9999-12-31' }}">{% if token.expires_at %}{{ token.expires_at | format_date }}{% else %}{% trans %}Never{% endtrans %}{% endif %}</td>
     <td data-sort="{{ token.created_at or '0000-00-00' }}">{{ token.created_at | format_date }}</td>
     <td data-sort="{{ token.updated_at or '0000-00-00' }}">{{ token.updated_at | format_date }}</td>
   </tr>

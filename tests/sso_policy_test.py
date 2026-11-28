@@ -212,8 +212,8 @@ def test_mailbox_password_is_refused_on_every_protocol(app, required, protocol):
         assert not nginx.check_credentials(required, 'password', '203.0.113.5', protocol)
 
 
-def test_app_tokens_still_work_for_mail_apps(app, required):
-    token = models.Token(user_email=required.email)
+def test_app_tokens_from_sso_sign_ins_still_work_for_mail_apps(app, required):
+    token = models.Token(user_email=required.email, auth_method=sso_policy.METHOD_OIDC)
     token.set_password('a' * 32)
     models.db.session.add(token)
     models.db.session.commit()

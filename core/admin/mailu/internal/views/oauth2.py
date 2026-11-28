@@ -4,7 +4,7 @@ import time
 
 import flask
 
-from mailu import models
+from mailu import models, sso_policy
 from mailu.internal import internal
 from mailu.oauth2 import issuer, _parse_mail_token
 
@@ -20,7 +20,7 @@ def oauth2_introspect():
     grant = models.OAuth2Grant.query.with_entities(
         models.OAuth2Grant.user_email, models.OAuth2Grant.token_generation,
         models.OAuth2Grant.access_expires_at, models.OAuth2Grant.client_id,
-        models.OAuth2Grant.scope,
+        models.OAuth2Grant.scope, models.OAuth2Grant.auth_method,
     ).filter_by(grant_id=parsed[1]).first() if parsed else None
     user = models.User.query.with_entities(
         models.User.email, models.User.enabled, models.User.enable_imap,
@@ -53,6 +53,8 @@ def oauth2_introspect():
         not grant or parsed[2] != grant.token_generation
         or grant.access_expires_at <= now or not user or not user.enabled
         or not protocol_enabled
+        # Grants approved by a sign-in the mailbox may no longer use.
+        or not sso_policy.credential_allowed(user, grant.auth_method)
     ):
         return flask.jsonify(active=False)
 

@@ -310,6 +310,12 @@ class TokenForm(flask_wtf.FlaskForm):
     ip = fields.StringField(
         _('Authorized IP'), [validators.Optional()], render_kw=NO_AUTOCOMPLETE
     )
+    lifetime = fields.SelectField(_('Expires'), choices=[
+        ('30', _('After 30 days')),
+        ('90', _('After 90 days')),
+        ('365', _('After one year')),
+        ('never', _('Never')),
+    ], default='365')
     submit = fields.SubmitField(_('Create and activate token'))
 
     def validate_ip(form, field):

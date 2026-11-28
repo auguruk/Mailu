@@ -1,12 +1,14 @@
-from mailu import models, utils, oauth2
+from mailu import models, utils, oauth2, sso_policy
 from mailu.ui import ui, forms, access
 
 from passlib import pwd
 
+import datetime
 import flask
 import flask_login
 import time
 import wtforms_components
+from flask_babel import gettext as _
 
 
 @ui.route('/token/list', methods=['GET', 'POST'], defaults={'user_email': None})
@@ -24,7 +26,16 @@ def token_list(user_email):
 def token_create(user_email):
     user_email = user_email or flask_login.current_user.email
     user = models.db.session.get(models.User, user_email) or flask.abort(404)
+    # The token records how this session signed in. A token that the mailbox
+    # could not use is refused now rather than failing later in the mail app.
+    method = sso_policy.session_method(flask.session)
+    if not sso_policy.credential_allowed(user, method):
+        flask.flash(_('Authentication tokens for this mailbox must be created after signing in with single sign-on.'), 'error')
+        return flask.redirect(flask.url_for('.token_list', user_email=user.email))
     form = forms.TokenForm()
+    if sso_policy.sso_required(user):
+        # Tokens bypass the identity provider's MFA, so they must expire.
+        form.lifetime.choices = [c for c in form.lifetime.choices if c[0] != 'never']
     wtforms_components.read_only(form.displayed_password)
     if not form.raw_password.data:
         form.raw_password.data = pwd.genword(entropy=128, length=32, charset="hex")
@@ -34,6 +45,9 @@ def token_create(user_email):
         token = models.Token(user=user)
         token.set_password(form.raw_password.data)
         form.populate_obj(token)
+        token.auth_method = method
+        if form.lifetime.data != 'never':
+            token.expires_at = datetime.date.today() + datetime.timedelta(days=int(form.lifetime.data))
         if form.ip.data:
             token.ip = form.ip.data.replace(' ','').split(',')
         else:
@@ -81,7 +95,7 @@ def oauth2_token_list(user_email):
                 or last_use is None
                 or last_use + refresh_idle <= now
             )
-        if needs_reauthentication:
+        if needs_reauthentication or not sso_policy.credential_allowed(user, grant.auth_method):
             expired_grant_ids.add(grant.id)
     return flask.render_template(
         'oauth2_tokens.html',

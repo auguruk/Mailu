@@ -58,6 +58,9 @@ def check_credentials(user, password, ip, protocol=None, auth_port=None, source_
     if utils.is_app_token(password):
         for token in user.tokens:
             if token.check_password(password):
+                if reason := token.unusable_reason():
+                    app.logger.info(f'Login attempt for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}: failed: token-{token.id} {reason}: {token.comment or ""!r}')
+                    return False
                 if not token.ip or utils.is_ip_in_subnet(ip, token.ip):
                     app.logger.info(f'Login attempt for: {user}/{protocol}/{auth_port} from: {ip}/{source_port}: success: token-{token.id}: {token.comment or ""!r}')
                     return True

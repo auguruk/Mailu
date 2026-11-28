@@ -6,7 +6,7 @@ from passlib import pwd
 
 from . import api, response_fields
 from .. import common
-from ... import models, utils
+from ... import models, utils, sso_policy
 
 db = models.db
 
@@ -17,6 +17,7 @@ token_user_fields = api.model('TokenGetResponse', {
     'email': fields.String(description='The email address of the user', example='John.Doe@example.com', attribute='user_email'),
     'comment': fields.String(description='A description for the token. This description is shown on the Authentication tokens page', example='my comment'),
     'AuthorizedIP': fields.List(fields.String(description='White listed IP addresses or networks that may use this token.', example="203.0.113.0/24"), attribute='ip'),
+    'Expires': fields.String(description='The last day the token works; empty when it does not expire', example='2027-11-28', attribute='expires_at'),
     'Created': fields.String(description='The date when the token was created', example='John.Doe@example.com', attribute='created_at'),
     'Last edit': fields.String(description='The date when the token was last modifified', example='John.Doe@example.com', attribute='updated_at')
 })
@@ -60,6 +61,7 @@ class Tokens(Resource):
     @token.response(400, 'Input validation exception', response_fields)
     @token.doc(responses={401: 'Authorization header missing', 403: 'Invalid authorization header'})
     @token.response(404, 'User not found', response_fields)
+    @token.response(409, 'The user must use single sign-on', response_fields)
     @token.doc(security='Bearer')
     @common.api_token_authorization
     def post(self):
@@ -71,9 +73,10 @@ class Tokens(Resource):
         user_found = models.db.session.get(models.User, email)
         if not user_found:
             return {'code': 404, 'message': f'User {email} cannot be found'}, 404
-        tokens = user_found.tokens
+        if not sso_policy.credential_allowed(user_found, sso_policy.METHOD_API):
+            return {'code': 409, 'message': f'User {user_found.email} must use single sign-on: create authentication tokens in the web interface after signing in'}, 409
 
-        token_new = models.Token(user_email=data['email'])
+        token_new = models.Token(user_email=data['email'], auth_method=sso_policy.METHOD_API)
         if 'comment' in data:
             token_new.comment = data['comment']
         if 'AuthorizedIP' in data:
@@ -135,6 +138,7 @@ class Token(Resource):
     @token.response(400, 'Input validation exception', response_fields)
     @token.doc(responses={401: 'Authorization header missing', 403: 'Invalid authorization header'})
     @token.response(404, 'User not found', response_fields)
+    @token.response(409, 'The user must use single sign-on', response_fields)
     @token.doc(security='Bearer')
     @common.api_token_authorization
     def post(self, email):
@@ -145,8 +149,10 @@ class Token(Resource):
         user_found = models.db.session.get(models.User, email)
         if not user_found:
             return {'code': 404, 'message': f'User {email} cannot be found'}, 404
+        if not sso_policy.credential_allowed(user_found, sso_policy.METHOD_API):
+            return {'code': 409, 'message': f'User {user_found.email} must use single sign-on: create authentication tokens in the web interface after signing in'}, 409
 
-        token_new = models.Token(user_email=email)
+        token_new = models.Token(user_email=email, auth_method=sso_policy.METHOD_API)
         if 'comment' in data:
             token_new.comment = data['comment']
         if 'AuthorizedIP' in data:

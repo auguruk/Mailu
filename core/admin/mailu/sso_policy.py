@@ -4,7 +4,9 @@ When OIDC is enabled, ``OIDC_REQUIRED_DOMAINS`` lists the domains whose
 mailboxes must sign in to the web interface through the identity provider
 (``*`` for every domain). A mailbox password is then refused everywhere:
 on the web sign-in form, for WebDAV, and for IMAP, POP3, SMTP and Sieve.
-Mail apps use OAuth2 or authentication tokens created after an SSO sign-in.
+Mail apps use OAuth2 or authentication tokens created after an SSO sign-in:
+tokens and OAuth grants record how their creator signed in, and are refused
+when that would not be allowed for the mailbox (see credential_allowed).
 
 ``OIDC_BREAK_GLASS`` lists global administrators that keep password sign-in,
 for use when the identity provider is unavailable. Other listed addresses
@@ -26,6 +28,7 @@ METHOD_PASSKEY = 'passkey'                  # user verification performed
 METHOD_PASSKEY_UNVERIFIED = 'passkey-unverified'
 METHOD_OIDC = 'oidc'
 METHOD_PROXY = 'proxy'                      # PROXY_AUTH_* header authentication
+METHOD_API = 'api'                          # created through the REST API (API_TOKEN)
 
 
 def _setting_set(name):
@@ -101,6 +104,18 @@ def allowed_methods():
 def method_allowed(user, method):
     """Whether a session made with ``method`` may act for ``user``."""
     return not sso_required(user) or method in allowed_methods()
+
+
+def credential_allowed(user, method):
+    """Whether a credential (app token or OAuth grant) made by a session signed
+    in with ``method`` may still be used for ``user``.
+
+    Credentials record the sign-in method of the session that created them.
+    Ones created before this was recorded have none and count as password, so
+    when a domain starts requiring single sign-on, its older credentials stop
+    working and must be created again after an SSO sign-in.
+    """
+    return method_allowed(user, method or METHOD_PASSWORD)
 
 
 def session_method(session):
