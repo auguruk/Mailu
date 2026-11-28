@@ -118,6 +118,28 @@ applies to both browser sign-in and the OAuth2 authorization of mail clients.
 If users sign in to authentik with a passwordless passkey instead, authentik
 sends ``amr: ["user"]``; accept it with ``OIDC_REQUIRED_AMR=mfa,user``.
 
+On that authenticator validation stage:
+
+* *Not configured action*: **Force the user to configure an authenticator**,
+  with WebAuthn and TOTP setup stages. With *Skip*, users without an
+  authenticator pass without MFA and Mailu refuses them.
+* *Last validation threshold*: ``seconds=0``. A higher value lets authentik
+  skip the challenge for recent sign-ins, and the ID token then has no
+  ``mfa``.
+* *WebAuthn user verification*: **required**, so that a passkey or security
+  key also checks a PIN or biometric. NCSC only treats a passkey as MFA when
+  it verifies the user.
+* *Device classes*: **remove SMS and email.** NCSC ranks message-based codes
+  as the weakest MFA, "only likely to be appropriate when no other
+  strengthening method is possible", because they can be intercepted or
+  phished. Prefer WebAuthn, then authenticator-app push (Duo), then TOTP.
+  Static recovery codes also count as MFA, so keep them only as a recovery
+  method.
+
+Set the flow explicitly on the provider (*Authentication flow*) or on the
+brand that serves authentik's hostname, rather than relying on authentik's
+fallback, so that changes to other flows cannot affect Mailu.
+
 1.3 Mailu settings
 ~~~~~~~~~~~~~~~~~~
 
