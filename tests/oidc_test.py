@@ -399,3 +399,44 @@ def test_oidc_callback_can_create_domain_user_when_enabled(app, client, monkeypa
     assert user.enabled is True
     with client.session_transaction() as session:
         assert session['_user_id'] == 'new@example.com'
+
+
+def test_oidc_login_resumes_pending_oauth2_authorization(app, client, monkeypatch):
+    configure_oidc(app)
+    user = create_domain_and_user()
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwks = {'keys': [jwk_from_private_key(private_key)]}
+
+    def fake_post(url, data=None, headers=None, auth=None, timeout=None):
+        token = signed_id_token(private_key, id_token_claims(app, client, user.email))
+        return FakeResponse({'access_token': 'access-token', 'id_token': token})
+
+    def fake_get(url, headers=None, timeout=None):
+        if url == app.config['OIDC_JWKS_URI']:
+            return FakeResponse(jwks)
+        return FakeResponse({'sub': user.email, 'email': user.email, 'email_verified': True})
+
+    monkeypatch.setattr(oidc.requests, 'post', fake_post)
+    monkeypatch.setattr(oidc.requests, 'get', fake_get)
+
+    # A mail client starts an OAuth2 authorization request while signed out.
+    authorize = client.get('/admin/oauth2/authorize', query_string={
+        'client_id': 'mailu',
+        'response_type': 'code',
+        'redirect_uri': 'http://127.0.0.1/',
+        'scope': 'imap smtp offline_access',
+        'code_challenge': b64url(b'x' * 32),
+        'code_challenge_method': 'S256',
+    })
+    assert urlparse(authorize.headers['Location']).path == '/sso/login'
+
+    login = client.get('/sso/oidc/login')
+    state = parse_qs(urlparse(login.headers['Location']).query)['state'][0]
+    rv = client.get(f'/sso/oidc/callback?code=abc&state={state}')
+
+    assert rv.status_code == 302
+    assert urlparse(rv.headers['Location']).path == '/admin/oauth2/authorize'
+    assert parse_qs(urlparse(rv.headers['Location']).query)['client_id'] == ['mailu']
+    with client.session_transaction() as session:
+        assert session['_user_id'] == user.email
+        assert 'signin_destination' not in session

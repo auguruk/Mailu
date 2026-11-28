@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.hashes import SHA256, SHA384, SHA512
 from flask import current_app as app
 from flask_babel import lazy_gettext as _
 
-from mailu import auth_flow, models
+from mailu import auth_flow, models, signin
 
 
 JWT_ALGORITHMS = {
@@ -111,7 +111,9 @@ def _has_usable_redirect():
 
 
 def _destination():
-    return _has_usable_redirect() or app.config['WEB_ADMIN']
+    # An explicit ?url= wins; otherwise resume a pending sign-in destination,
+    # such as an OAuth2 authorization request from a mail client.
+    return _has_usable_redirect() or signin.pending() or app.config['WEB_ADMIN']
 
 
 def authorize_url():
@@ -421,6 +423,7 @@ def handle_callback():
         return login_failed(_('OpenID Connect login failed'))
 
     destination = flask.session.pop('oidc_destination', None) or app.config['WEB_ADMIN']
+    signin.clear()
     if actions := auth_flow.user_required_actions(user):
         auth_flow.require_actions(flask.session, actions, destination)
         destination = flask.url_for(auth_flow.ACTION_ENDPOINTS[actions[0]])
