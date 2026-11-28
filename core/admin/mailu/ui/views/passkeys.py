@@ -68,7 +68,9 @@ def passkey_create(user_email):
 def passkey_required():
     user = flask_login.current_user
     passkey_required = auth_flow.passkeys_required(user)
-    if user.passkeys or (not user.passkey_enroll_next_login and not passkey_required):
+    if (user.passkeys or sso_policy.sso_required(user)
+            or (not user.passkey_enroll_next_login and not passkey_required)):
+        # Nothing to enroll: drop a queued enrollment step and continue.
         if 'passkey_enrollment' in flask.session.get(auth_flow.SESSION_ACTIONS, []):
             response = auth_flow.complete_action(flask.session, 'passkey_enrollment')
             return response

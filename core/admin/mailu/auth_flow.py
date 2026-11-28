@@ -38,11 +38,15 @@ def user_required_actions(user):
     if user.passkeys:
         return []
     from mailu import sso_policy
+    if sso_policy.sso_required(user):
+        # The identity provider enforces this mailbox's sign-in and MFA. Its
+        # Mailu password is unusable, and a Mailu passkey is optional, so
+        # neither a password change nor passkey enrollment is required, even
+        # when the domain asks for enrollment.
+        return []
     required = passkeys_required(user)
     actions = []
-    # A mailbox that must use single sign-on cannot use its password anywhere,
-    # so asking it to change that password would only strand the user.
-    if user.change_pw_next_login and not required and not sso_policy.sso_required(user):
+    if user.change_pw_next_login and not required:
         actions.append('password_change')
     if user.passkey_enroll_next_login or required:
         actions.append('passkey_enrollment')
