@@ -106,6 +106,7 @@ def test_language_menu_and_switch(app, client, surface):
         with client.session_transaction() as session:
             session['_user_id'] = user.email
             session['_fresh'] = True
+            session['_auth_generation'] = user.auth_generation
     path = '/admin/user/settings' if surface == 'ui' else '/sso/login'
     prefix = '/admin' if surface == 'ui' else '/sso'
     response = client.get(path, headers={'Accept-Language': 'zh-TW'})
