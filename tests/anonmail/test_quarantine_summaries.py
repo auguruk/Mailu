@@ -186,8 +186,11 @@ def test_send_test_button_sends_unsaved_template_to_signed_in_admin(app, monkeyp
                             sent.append((user.email, subject, body, html_body)) or True)
 
     client = app.test_client()
+    with app.app_context():
+        generation = models.User.get(email).auth_generation
     with client.session_transaction() as session:
         session['_user_id'] = email
+        session['_auth_generation'] = generation
         session['_fresh'] = True
     data = dict(spam_settings.MAP_DEFAULTS)
     data.update({
@@ -220,8 +223,11 @@ def test_send_test_button_does_not_send_empty_summary(app, monkeypatch):
                             lambda *args, **kwargs: sent.append(args) or True)
 
     client = app.test_client()
+    with app.app_context():
+        generation = models.User.get(email).auth_generation
     with client.session_transaction() as session:
         session['_user_id'] = email
+        session['_auth_generation'] = generation
         session['_fresh'] = True
     data = dict(spam_settings.MAP_DEFAULTS)
     data.update({

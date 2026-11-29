@@ -84,8 +84,11 @@ def test_domain_admin_can_open_shared_spam_settings_page(app):
         email = admin.email
 
     client = app.test_client()
+    with app.app_context():
+        generation = models.User.get(email).auth_generation
     with client.session_transaction() as session:
         session['_user_id'] = email
+        session['_auth_generation'] = generation
         session['_fresh'] = True
     response = client.get('/admin/spam/settings')
     assert response.status_code == 200

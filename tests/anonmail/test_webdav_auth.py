@@ -15,6 +15,7 @@ def dav_user(app, client):
     models.db.session.commit()
     with client.session_transaction() as session:
         session['_user_id'] = user.get_id()
+        session['_auth_generation'] = user.auth_generation
         session['_fresh'] = True
     return user
 

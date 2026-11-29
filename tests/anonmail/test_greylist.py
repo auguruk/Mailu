@@ -207,8 +207,11 @@ def test_domain_admin_can_manage_greylist_when_also_a_recipient(app, tmp_path, m
         [entry] = greylist.entries()
 
     client = app.test_client()
+    with app.app_context():
+        generation = models.User.get(email).auth_generation
     with client.session_transaction() as session:
         session['_user_id'] = email
+        session['_auth_generation'] = generation
         session['_fresh'] = True
     response = client.get('/admin/quarantine')
     assert response.status_code == 200

@@ -28,7 +28,7 @@ DEFAULT_CONFIG = {
     'DB_NAME': 'mailu',
     'DB_APPENDIX': '',
     'SQLITE_DATABASE_FILE': 'data/main.db',
-    'SQLALCHEMY_DATABASE_URI': 'sqlite:////data/main.db',
+    'SQLALCHEMY_DATABASE_URI': 'sqlite:////data/main.db?timeout=30',
     'SQLALCHEMY_DATABASE_URI_ROUNDCUBE': 'sqlite:////data/roundcube.db',
     'SQLALCHEMY_TRACK_MODIFICATIONS': False,
     # Statistics management
@@ -81,6 +81,10 @@ DEFAULT_CONFIG = {
     'AUTH_REQUIRE_TOKENS': True,
     'API': False,
     'API_TOKEN': None,
+    # Bearer token for the SCIM API only; falls back to API_TOKEN when unset.
+    'SCIM_TOKEN': '',
+    # Domains the SCIM API may manage (comma-separated, "*" for all); see mailu.scim_scope.
+    'SCIM_DOMAINS': '',
     'FULL_TEXT_SEARCH': 'en',
     'FULL_TEXT_SEARCH_ATTACHMENTS': False,
     'LOG_LEVEL': 'INFO',
@@ -113,7 +117,7 @@ class ConfigManager:
     """
 
     DB_TEMPLATES = {
-        'sqlite': 'sqlite:////{SQLITE_DATABASE_FILE}',
+        'sqlite': 'sqlite:////{SQLITE_DATABASE_FILE}?timeout=30',
         'postgresql': 'postgresql://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
         'mysql': 'mysql+mysqlconnector://{DB_USER}:{DB_PW}@{DB_HOST}/{DB_NAME}{DB_APPENDIX}',
     }
@@ -172,6 +176,19 @@ class ConfigManager:
             template = self.DB_TEMPLATES[self.config['DB_FLAVOR']]
             self.config['SQLALCHEMY_DATABASE_URI'] = template.format(**self.config)
 
+        database_scheme = (
+            self.config['SQLALCHEMY_DATABASE_URI']
+            .partition(':')[0]
+            .partition('+')[0]
+            .lower()
+        )
+        if database_scheme in {'mysql', 'mariadb'}:
+            engine_options = dict(
+                self.config.get('SQLALCHEMY_ENGINE_OPTIONS') or {}
+            )
+            engine_options['isolation_level'] = 'READ COMMITTED'
+            self.config['SQLALCHEMY_ENGINE_OPTIONS'] = engine_options
+
         if not self.config.get('RATELIMIT_STORAGE_URL'):
             self.config['RATELIMIT_STORAGE_URL'] = f'redis://{self.config["REDIS_ADDRESS"]}/2'
 
@@ -188,6 +205,7 @@ class ConfigManager:
         self.config['AUTH_RATELIMIT_IP_V6_MASK'] = int(self.config['AUTH_RATELIMIT_IP_V6_MASK'])
         self.config['AUTH_RATELIMIT_EXEMPTION'] = set(ipaddress.ip_network(cidr, False) for cidr in (cidr.strip() for cidr in self.config['AUTH_RATELIMIT_EXEMPTION'].split(',')) if cidr)
         self.config['MESSAGE_RATELIMIT_EXEMPTION'] = set([s for s in self.config['MESSAGE_RATELIMIT_EXEMPTION'].lower().replace(' ', '').split(',') if s])
+        self.config['SCIM_DOMAINS'] = set([s for s in str(self.config['SCIM_DOMAINS'] or '').lower().replace(' ', '').split(',') if s])
         hostnames = [host.strip() for host in self.config['HOSTNAMES'].split(',')]
         self.config['HOSTNAMES'] = ','.join(hostnames)
         self.config['HOSTNAME'] = hostnames[0]

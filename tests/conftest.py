@@ -15,6 +15,8 @@ def env_setup():
     os.environ.setdefault('RATELIMIT_STORAGE_URL', 'memory://')
     os.environ.setdefault('SQLALCHEMY_DATABASE_URI', 'sqlite:///:memory:')
     os.environ.setdefault('API_TOKEN', 'not-empty')
+    # SCIM tests manage every domain unless a test narrows the scope.
+    os.environ.setdefault('SCIM_DOMAINS', '*')
     os.environ.setdefault('SECRET_KEY', 'test-secret')
     yield
 
@@ -31,8 +33,8 @@ def app(env_setup):
         models.Base.metadata.create_all(bind=models.db.engine)
         yield app
         models.db.session.remove()
-        models.db.drop_all()
         models.Base.metadata.drop_all(bind=models.db.engine)
+        models.db.drop_all()
 
 
 @pytest.fixture
@@ -43,7 +45,11 @@ def client(app):
 @pytest.fixture
 def create_user_and_token(app):
     def _create(email='test1@example.com', token_str=None):
-        user = models.User(localpart=email.split('@', 1)[0], domain_name=email.split('@',1)[1])
+        domain_name = email.split('@', 1)[1]
+        if models.db.session.get(models.Domain, domain_name) is None:
+            # Foreign keys are enforced, so the domain must exist.
+            models.db.session.add(models.Domain(name=domain_name))
+        user = models.User(localpart=email.split('@', 1)[0], domain_name=domain_name)
         user.set_password('password')
         models.db.session.add(user)
         models.db.session.commit()
