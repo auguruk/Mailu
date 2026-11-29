@@ -42,7 +42,7 @@ from wonderwords import RandomWord
 from datetime import datetime, timedelta
 from flask.sessions import SessionMixin, SessionInterface
 from itsdangerous.encoding import want_bytes
-from werkzeug.datastructures import CallbackDict
+from werkzeug.datastructures import Accept, CallbackDict, LanguageAccept
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 # Login configuration
@@ -176,8 +176,12 @@ def is_demo_account(user):
 
 
 def is_valid_localpart(localpart):
-    """Validate an RFC 5321/6531 dot-atom local-part."""
+    """Validate a local-part that can be used safely in mailbox paths."""
     if not isinstance(localpart, str) or not localpart:
+        return False
+    # The local-part is a component of Dovecot's mailbox home path. Allowing a
+    # slash here can make distinct email addresses resolve to the same path.
+    if '/' in localpart:
         return False
     try:
         if any(len(candidate.encode('utf-8')) > 64
@@ -264,15 +268,54 @@ def is_ip_in_subnet(ip, subnets=[]):
 # Application translation
 babel = flask_babel.Babel()
 
+def _browser_locale():
+    """Resolve each language range before comparing client preferences."""
+    translations = app.config.translations
+    languages = []
+    for language, quality in flask.request.accept_languages:
+        parts = language.lower().replace('_', '-').split('-')
+        if parts[0] == 'zh':
+            if len(parts) == 1 and quality == 0:
+                # Reject both scripts for a blanket Chinese exclusion.
+                languages.append(('zh_Hant', 0))
+            # An explicit script takes precedence over the region.
+            script = parts[1] if len(parts) > 1 and len(parts[1]) == 4 else None
+            region_index = 2 if script else 1
+            region = parts[region_index] if len(parts) > region_index else None
+            traditional = script == 'hant' or (script != 'hans' and region in ('tw', 'hk', 'mo'))
+            language = 'zh_Hant' if traditional else 'zh'
+        elif language != '*':
+            language = LanguageAccept([(language, 1)]).best_match(translations) or language
+        languages.append((language, quality))
+
+    accepted = Accept(languages)
+    # Preserve header order for equal weights; wildcard matches retain server order.
+    candidates = dict.fromkeys(language for language, _ in accepted if language in translations)
+    candidates.update(dict.fromkeys(translations))
+    # Ranges have already been resolved. Avoid a second primary-language fallback
+    # that could select a different Chinese script or revive a q=0 exclusion.
+    return accepted.best_match(candidates) or app.config['BABEL_DEFAULT_LOCALE']
+
+
+def get_locale_name(locale=None):
+    """Return the native language name, distinguishing the Chinese scripts."""
+    language = str(locale or get_locale())
+    if language == 'zh':
+        return '简体中文'
+    if language == 'zh_Hant':
+        return '繁體中文'
+    return app.config.translations[language].get_language_name().title()
+
+
 def get_locale():
     """ selects locale for translation """
     if not app.config['SESSION_COOKIE_NAME'] in flask.request.cookies:
-        return (flask.request.accept_languages.best_match(app.config.translations.keys())
-                or app.config['BABEL_DEFAULT_LOCALE'])
+        return _browser_locale()
     language = flask.session.get('language')
+    if language == 'zh_Hant_TW':
+        language = flask.session['language'] = 'zh_Hant'
     if not language in app.config.translations:
-        language = (flask.request.accept_languages.best_match(app.config.translations.keys())
-                or app.config['BABEL_DEFAULT_LOCALE'])
+        language = _browser_locale()
         flask.session['language'] = language
     return language
 
@@ -435,9 +478,15 @@ class MailuSession(CallbackDict, SessionMixin):
     def save(self):
         """ Save session to store. """
         set_cookie = False
-        # set uid from dict data
-        if self._uid is None:
-            self._uid = self.app.session_config.gen_uid(self.get('_user_id', ''))
+        # Session keys are scoped to the authenticated identity. A browser can
+        # carry a saved anonymous session through login, so refresh the UID
+        # prefix whenever Flask-Login changes _user_id.
+        uid = self.app.session_config.gen_uid(self.get('_user_id', ''))
+        if self._uid != uid:
+            if self._uid is not None:
+                self.delete(clear_token=False)
+                self._sid = None
+            self._uid = uid
 
         # destroy() clears the creation time; a destroyed session that is
         # written to again (for example by a flash message) is a new session.
@@ -637,9 +686,10 @@ class MailuSessionExtension:
         app = app or flask.current_app
 
         prefix = None if uid is None else app.session_config.gen_uid(uid)
+        keys = app.session_store.list(prefix)
 
         count = 0
-        for key in app.session_store.list(prefix):
+        for key in dict.fromkeys(keys):
             if key not in keep and not key.startswith(b'token-'):
                 stored_session = MailuSession(key, app)
                 if stored_session.saved:

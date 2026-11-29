@@ -1089,6 +1089,12 @@ in clear-text regardless of the presence of the cache.
         return db.session.get(cls, email)
 
     @classmethod
+    def get_active(cls, email):
+        """Load a user only while the account is enabled for web sessions."""
+        user = cls.get(email)
+        return user if user and user.enabled else None
+
+    @classmethod
     def login(cls, email, password):
         """ login user when enabled and password is valid """
         user = db.session.get(cls, email)
