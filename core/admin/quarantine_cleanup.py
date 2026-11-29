@@ -14,11 +14,14 @@ retention_days = int(os.environ.get('QUARANTINE_RETENTION_DAYS', '90'))
 application = create_app()
 next_cleanup = time.monotonic()
 
-with application.app_context():
-    while True:
-        # Poll on UTC hour boundaries so delivery timing does not drift with
-        # container starts or with the duration of the cleanup work.
-        time.sleep(max(1, 3600 - (time.time() % 3600)))
+while True:
+    # Poll on UTC hour boundaries so delivery timing does not drift with
+    # container starts or with the duration of the cleanup work.
+    time.sleep(max(1, 3600 - (time.time() % 3600)))
+    # A fresh app context per run ends the database session afterwards. One
+    # long-lived context kept the session in an open transaction between
+    # runs, holding locks on the user table that block schema changes.
+    with application.app_context():
         if time.monotonic() >= next_cleanup:
             removed = cleanup_expired(retention_days)
             if removed:
