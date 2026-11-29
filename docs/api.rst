@@ -22,8 +22,8 @@ For more information refer to the detailed descriptions in the
 Swagger.json
 ------------
 
-The swagger.json file can be retrieved via: https://myserver/api/v1/swagger.json
-
+The swagger.json file can be retrieved via: https://example.com/api/v1/swagger.json
+(WEB_API=/api)
 The swagger.json file can be consumed in programs such as Postman for generating all API calls.
 
 Passkey policy and account setup
@@ -50,3 +50,141 @@ The Mailu API comes with an in-built SwaggerUI. It is a web client that allows
 anyone to visualize and interact with the Mailu API.
 
 The API is accessible via the URL: https://myserver/api/
+
+SCIM provisioning
+-----------------
+
+Mailu exposes a SCIM 2.0 provisioning endpoint at
+``<WEB_API>/scim/v2``. With the default ``WEB_API=/api``, the SCIM base URL is::
+
+  https://example.com/api/scim/v2
+
+The SCIM endpoint authenticates with its own bearer token, ``SCIM_TOKEN``::
+
+  Authorization: Bearer <SCIM_TOKEN>
+
+``SCIM_TOKEN`` opens only the SCIM endpoint, not the REST API, and once it
+is set the SCIM endpoint no longer accepts ``API_TOKEN``. Give it a long
+random value that differs from ``API_TOKEN``, and store it only in the
+identity provider and ``mailu.env`` (``SCIM_TOKEN_FILE`` reads it from a
+file). The SCIM endpoint works without ``API_TOKEN``, but needs ``API=true``.
+If ``SCIM_TOKEN`` is unset, SCIM falls back to ``API_TOKEN`` and Mailu logs a
+warning at startup, because a leak of the identity provider's credential
+would then give full administrator access.
+
+SCIM is also limited to the domains that the identity provider should manage:
+
+* ``SCIM_DOMAINS`` lists them, comma-separated (``*`` for every domain).
+* If it is unset and OIDC is enabled, the domains in ``OIDC_REQUIRED_DOMAINS``
+  are used.
+* With neither, SCIM can see and change nothing.
+* Break-glass accounts (``OIDC_BREAK_GLASS``) are never in scope, so the
+  identity provider cannot disable or delete them.
+
+Mailboxes and aliases outside the scope are treated as if they did not exist:
+lists and ``userName`` or ``displayName`` filters leave them out, and reading,
+replacing, patching or deleting them returns ``404``. Creating a User or Group
+outside the scope returns ``403``, and an out-of-scope Group member is refused
+like a missing one. This stops a misconfigured identity provider, for example
+one that matches existing mailboxes by address, from changing mailboxes it
+does not own.
+
+Supported SCIM resources:
+
+* ``/ServiceProviderConfig``
+* ``/ResourceTypes``
+* ``/Schemas``
+* ``/Users`` for listing, creating, reading, replacing, patching, and deprovisioning users
+* ``/Groups`` for listing, creating, reading, replacing, patching, and deleting
+  alias-backed groups
+
+Mailu maps SCIM users to mailbox users:
+
+* ``userName`` is the mailbox email address.
+* ``displayName`` or ``name.formatted`` maps to the Mailu displayed name.
+* ``active`` maps to the Mailu enabled flag.
+* ``password`` sets the mailbox password only during creation. If no password
+  is supplied, Mailu generates a random mailbox password. SCIM cannot change
+  an existing mailbox password (``changePassword.supported`` is false).
+* ``id`` is an immutable provider identifier. Users that existed before the
+  persistent-identity migration retain their already-published email ID; newly
+  created resources receive a UUID. Client-supplied ``id`` values are ignored.
+* ``externalId`` is preserved as a case-exact client correlation value and can
+  be created, replaced, patched, and used by the supported equality filter.
+
+SCIM user creation requires the mailbox domain to already exist in Mailu.
+Mailu does not create domains from SCIM requests. User ``DELETE`` tombstones
+the SCIM resource: every later operation on the old ID returns ``404`` and
+list results omit it. Mailbox data may remain in a disabled Mailu User below
+the SCIM boundary, but browser sessions, application tokens, and Mailu
+administrator grants are revoked. Re-provisioning the same ``userName``
+is rejected: the retained mailbox and tombstone permanently reserve that
+routing address, so old principal authority cannot transfer to a new SCIM
+identity.
+
+Mailu maps explicitly SCIM-managed Groups to aliases. Ordinary Mailu aliases
+are not Groups and are neither listed nor mutable through SCIM. A retained
+legacy alias can be transferred into exclusive SCIM ownership during the
+maintenance window with::
+
+  flask mailu scim-group-adopt alias@example.com
+
+Adoption accepts only an enabled, unowned, non-wildcard alias and blocks later
+ordinary alias edits. It is deliberately explicit: the old implementation
+recorded no ownership and exposing every alias to destructive SCIM operations
+was unsafe.
+
+Group requests and representations use the core Group schema plus the required
+Mailu extension ``https://mailu.io/schemas/scim/2.0/Group``:
+
+* ``displayName`` is the human Group label. It is not an email address.
+* The extension's immutable ``aliasAddress`` is the Mailu routing address.
+* Core ``members[].value`` entries are active SCIM User or Group IDs.
+  Responses include a dereferenceable ``$ref`` and resource ``type``.
+* The extension's ``externalDestinations`` contains external forwarding
+  addresses. A local Mailu User or Alias must not be placed there; local
+  resources use normalized member IDs so cycle and deletion checks remain
+  effective.
+* ``PUT`` atomically replaces normalized members and external destinations.
+  ``PATCH`` supports core member operations and the fully-qualified extension
+  path. ``aliasAddress`` cannot be changed. ``DELETE`` tombstones the Group
+  ID and deletes its managed Alias. The routing address is then available for
+  an operator to recreate and explicitly adopt as a new Group; the old ID stays
+  tombstoned and never transfers to the replacement.
+* The alias domain must already exist, and normal Mailu alias limits still
+  apply.
+* The materialized Alias destination list is limited to 1023 characters.
+  Oversized Group mutations fail before changing the database.
+
+SCIM Bulk requests and entity tags (``ETag``, ``If-Match``,
+``If-None-Match``) are not supported, and ``/ServiceProviderConfig`` says so;
+clients send one request per change.
+
+User ``POST`` and ``PUT`` bodies must contain exactly the User schema URI.
+Group ``POST`` and ``PUT`` bodies must contain exactly the core Group and
+required Mailu extension URIs. ``PATCH`` bodies contain exactly the PatchOp
+schema URI. Schema URI comparisons are case-insensitive; duplicates and
+unsupported extensions are rejected.
+
+User and Group endpoints support the mutually exclusive ``attributes`` and
+``excludedAttributes`` projection parameters on every response that returns a
+resource. Comma-separated top-level and supported sub-attribute paths are
+accepted, including fully qualified Mailu Group extension paths. ``schemas``
+and ``id`` are always returned; Group ``displayName`` is also always returned,
+while ``password`` is never returned. Projection does not remove the
+``Content-Location`` header. Discovery endpoints ignore these query
+parameters as required by RFC 7644.
+
+List filtering is limited to ``userName eq "..."`` or
+``externalId eq "..."`` for Users and ``displayName eq "..."`` or
+``externalId eq "..."`` for Groups. Attribute names and ``eq`` are
+case-insensitive; ``externalId`` values are case-exact. Because this
+compatibility subset is not the RFC 7644 filter grammar,
+``ServiceProviderConfig`` advertises filtering as unsupported; clients must
+not infer general filter support from these accepted forms.
+
+For authentik, create a SCIM provider for the Mailu application and configure:
+
+* SCIM base URL: ``https://example.com/api/scim/v2``
+* Authentication mode: static token
+* Token: the Mailu ``API_TOKEN`` value

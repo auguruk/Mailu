@@ -285,6 +285,8 @@ The minimum length is 3 characters.
 This token must be passed as request header to the API as authentication token.
 This is a mandatory setting for using the RESTful API.
 
+``SCIM_TOKEN`` (default: unset) is the bearer token for the SCIM provisioning endpoint only (see :ref:`the API documentation <mailu_restful_api>`). It does not open the REST API. When unset, SCIM accepts ``API_TOKEN`` and Mailu logs a warning at startup.
+
 The ``CREDENTIAL_ROUNDS`` (default: 13) setting is the number of rounds used by the
 password hashing scheme. The number of rounds can be reduced in case faster
 authentication is needed or increased when additional protection is desired.
@@ -431,12 +433,16 @@ Alternatives hosted options like PostgreSQL and MariaDB/MySQL can be configured 
 but the development team recommends against it. Indeed, there is currently very little data
 to be stored and SQLite is deemed both sufficient, simpler and more reliable overall.
 
-- ``SQLALCHEMY_DATABASE_URI`` (default: ``sqlite:////data/main.db``): the SQLAlchemy database URL for accessing the database
+- ``SQLALCHEMY_DATABASE_URI`` (default: ``sqlite:////data/main.db?timeout=30``): the SQLAlchemy database URL for accessing the database. The default SQLite URL waits up to 30 seconds for a concurrent writer; explicitly configured URLs retain their own driver timeout.
 - ``SQLALCHEMY_DATABASE_URI_ROUNDCUBE`` (default: ``sqlite:////data/roundcube.db``): the Roundcube database URL for accessing the Roundcube database
 
 For PostgreSQL use driver postgresql (``SQLALCHEMY_DATABASE_URI=postgresql://mailu:mailu_secret_password@database/mailu``).
 
 For MariaDB/MySQL use driver mysql+mysqlconnector (``SQLALCHEMY_DATABASE_URI= mysql+mysqlconnector://mailu:mailu_secret_password@database/mailu``).
+Mailu automatically uses ``READ COMMITTED`` transaction isolation for the admin service's MariaDB/MySQL connection.
+When binary logging is active, its ``binlog_format`` must be ``ROW`` or ``MIXED``;
+Mailu rejects admin connections using ``STATEMENT`` because ``READ COMMITTED`` InnoDB writes cannot be logged safely in that format.
+The Roundcube database connection is not changed.
 
 For Roundcube, refer to the `roundcube documentation`_ for the URL specification.
 
