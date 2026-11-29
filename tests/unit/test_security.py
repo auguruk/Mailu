@@ -142,6 +142,7 @@ def test_domain_manager_quarantine_access_requires_being_a_recipient(
         models.db.session.add_all([domain, manager, other_user])
         models.db.session.commit()
         manager_email = manager.email
+        manager_generation = manager.auth_generation
         other_email = other_user.email
         hidden_id = quarantine.store(
             b'Subject: private message\r\n\r\nbody',
@@ -156,6 +157,7 @@ def test_domain_manager_quarantine_access_requires_being_a_recipient(
     with client.session_transaction() as session:
         session['_user_id'] = manager_email
         session['_fresh'] = True
+        session['_auth_generation'] = manager_generation
 
     prefix = app.config['WEB_ADMIN']
     listing = client.get(f'{prefix}/quarantine')
