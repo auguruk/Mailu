@@ -1992,7 +1992,8 @@ def scrub_scim_user_authority(user):
     user.reply_body = None
     user.reply_startdate = date(1900, 1, 1)
     user.reply_enddate = date(2999, 12, 31)
-    user.set_password(secrets.token_urlsafe(48))
+    # The caller removes the sessions once the deletion is committed.
+    user.set_password(secrets.token_urlsafe(48), keep_sessions=True)
     for token in list(user.tokens):
         db.session.delete(token)
     for fetch in list(user.fetches):
