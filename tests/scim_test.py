@@ -14,9 +14,6 @@ USER_SCHEMA = 'urn:ietf:params:scim:schemas:core:2.0:User'
 GROUP_SCHEMA = 'urn:ietf:params:scim:schemas:core:2.0:Group'
 GROUP_EXTENSION = 'https://mailu.io/schemas/scim/2.0/Group'
 PATCH_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:PatchOp'
-BULK_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:BulkRequest'
-
-
 def auth_headers(app):
     return {
         'Authorization': f'Bearer {app.config["API_TOKEN"]}',
@@ -352,7 +349,6 @@ def test_scim_group_mutation_post_commit_query_count_is_population_independent(
     assert payload[GROUP_EXTENSION]['externalDestinations'] == sorted(
         destinations
     )
-    assert response.headers['ETag'] == payload['meta']['version']
     assert response.headers['Content-Location'] == payload['meta']['location']
     if method == 'POST':
         assert response.headers['Location'] == payload['meta']['location']
@@ -363,7 +359,6 @@ def test_scim_group_mutation_post_commit_query_count_is_population_independent(
     )
     assert cold.status_code == 200
     assert cold.data == response.data
-    assert cold.headers['ETag'] == response.headers['ETag']
 
 
 @pytest.mark.parametrize('reload_failure', ['missing', 'database'])
@@ -428,24 +423,14 @@ def test_scim_group_mutation_post_commit_reload_failure_is_explicit(
     assert group.scim_resource is not None
 
 
-def assert_precondition_failed(response):
-    assert response.status_code == 412
-    assert response.content_type == 'application/scim+json'
-    assert response.get_json() == {
-        'schemas': ['urn:ietf:params:scim:api:messages:2.0:Error'],
-        'status': '412',
-        'detail': 'If-Match does not match the current resource version',
-    }
-
-
 def test_scim_service_provider_config(app, client):
     rv = client.get('/api/scim/v2/ServiceProviderConfig', headers=auth_headers(app))
 
     assert rv.status_code == 200
     data = rv.get_json()
     assert data['patch']['supported'] is True
-    assert data['bulk']['supported'] is True
-    assert data['etag']['supported'] is True
+    assert data['bulk']['supported'] is False
+    assert data['etag']['supported'] is False
     assert data['filter']['supported'] is False
     assert data['changePassword']['supported'] is False
     assert data['authenticationSchemes'][0]['type'] == 'oauthbearertoken'
@@ -479,9 +464,8 @@ def test_scim_groups_are_backed_by_aliases(app, client):
         'externalDestinations': [],
     }
     assert data['meta']['resourceType'] == 'Group'
-    assert data['meta']['version'].startswith('"')
-    assert data['meta']['version'].endswith('"')
-    assert rv.headers['ETag'] == data['meta']['version']
+    assert 'version' not in data['meta']
+    assert 'ETag' not in rv.headers
     assert rv.headers['Location'] == data['meta']['location']
     assert rv.headers['Content-Location'] == data['meta']['location']
 
@@ -653,31 +637,6 @@ def test_scim_group_pathless_patch_applies_all_attributes_atomically(app, client
 
 
 
-def test_scim_user_resources_include_etag_metadata(app, client):
-    with app.app_context():
-        domain = create_domain()
-        user = models.User(localpart='etag', domain=domain)
-        user.set_password('secret')
-        models.db.session.add(user)
-        models.db.session.commit()
-        user_id = scim_id(user)
-
-    rv = client.get(
-        f'/api/scim/v2/Users/{user_id}',
-        headers=auth_headers(app),
-    )
-
-    assert rv.status_code == 200
-    meta = rv.get_json()['meta']
-    assert meta['resourceType'] == 'User'
-    assert meta['version'].startswith('"')
-    assert meta['version'].endswith('"')
-    assert 'created' not in meta
-    assert 'lastModified' not in meta
-    assert rv.headers['ETag'] == meta['version']
-    assert rv.headers['Content-Location'] == meta['location']
-
-
 def test_scim_resource_locations_percent_encode_reserved_id_characters(app, client):
     with app.test_request_context('/'):
         location = scim._resource_location(
@@ -686,308 +645,6 @@ def test_scim_resource_locations_percent_encode_reserved_id_characters(app, clie
         )
     assert '#tag' not in location
     assert '%23tag' in location
-
-
-@pytest.mark.parametrize('resource_type', ['Users', 'Groups'])
-def test_scim_conditional_get_uses_http_entity_tag_rules(app, client, resource_type):
-    with app.app_context():
-        resource = create_user() if resource_type == 'Users' else create_group()
-        resource_id = scim_id(resource)
-
-    url = f'/api/scim/v2/{resource_type}/{resource_id}'
-    current = client.get(url, headers=auth_headers(app))
-    version = current.headers['ETag']
-
-    not_modified = client.get(
-        url,
-        headers={**auth_headers(app), 'If-None-Match': f'"other", W/{version}'},
-    )
-    assert not_modified.status_code == 304
-    assert not_modified.data == b''
-    assert not_modified.headers['ETag'] == version
-
-    matched = client.get(
-        url,
-        headers={**auth_headers(app), 'If-Match': f'"other", {version}'},
-    )
-    assert matched.status_code == 200
-
-    stale = client.get(
-        url,
-        headers={**auth_headers(app), 'If-Match': '"stale"'},
-    )
-    assert_precondition_failed(stale)
-
-
-@pytest.mark.parametrize('resource_type', ['Users', 'Groups'])
-def test_scim_if_none_match_rejects_unsafe_change(app, client, resource_type):
-    with app.app_context():
-        resource = create_user() if resource_type == 'Users' else create_group()
-        resource_id = scim_id(resource)
-
-    url = f'/api/scim/v2/{resource_type}/{resource_id}'
-    version = client.get(url, headers=auth_headers(app)).headers['ETag']
-    if resource_type == 'Users':
-        payload = {
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [
-                {'op': 'replace', 'path': 'displayName', 'value': 'Must not change'},
-            ],
-        }
-    else:
-        payload = {
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [
-                {
-                    'op': 'replace',
-                    'path': 'members',
-                    'value': [{'value': 'must-not-change@example.net'}],
-                },
-            ],
-        }
-
-    response = client.patch(
-        url,
-        json=payload,
-        headers={
-            **auth_headers(app),
-            'If-Match': version,
-            'If-None-Match': f'W/{version}',
-        },
-    )
-
-    assert response.status_code == 412
-    assert response.get_json()['detail'] == 'If-None-Match matches the current resource version'
-    with app.app_context():
-        if resource_type == 'Users':
-            user = scim_user(resource_id)
-            assert user.displayed_name == 'Original user'
-        else:
-            group = scim_group(resource_id)
-            assert group.destination == ['original@example.net']
-
-
-def test_scim_if_match_supports_lists_and_wildcard_but_rejects_weak_tags(app, client):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='entity-tags'))
-    url = f'/api/scim/v2/Users/{user_id}'
-    version = client.get(url, headers=auth_headers(app)).headers['ETag']
-    payload = {
-        'schemas': [PATCH_SCHEMA],
-        'Operations': [
-            {'op': 'replace', 'path': 'displayName', 'value': 'List match'},
-        ],
-    }
-
-    weak = client.patch(
-        url,
-        json=payload,
-        headers={**auth_headers(app), 'If-Match': f'W/{version}'},
-    )
-    assert_precondition_failed(weak)
-
-    listed = client.patch(
-        url,
-        json=payload,
-        headers={**auth_headers(app), 'If-Match': f'"other", {version}'},
-    )
-    assert listed.status_code == 200
-    assert listed.get_json()['displayName'] == 'List match'
-
-    wildcard = client.patch(
-        url,
-        json={
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [
-                {'op': 'replace', 'path': 'displayName', 'value': 'Wildcard match'},
-            ],
-        },
-        headers={**auth_headers(app), 'If-Match': '*'},
-    )
-    assert wildcard.status_code == 200
-    assert wildcard.get_json()['displayName'] == 'Wildcard match'
-
-
-@pytest.mark.parametrize('method', ['PUT', 'PATCH', 'DELETE'])
-def test_scim_user_if_match_rejects_stale_without_changes(app, client, method):
-    with app.app_context():
-        user = create_user()
-        user_id = scim_id(user)
-        user_name = user.email
-
-    initial = client.get(f'/api/scim/v2/Users/{user_id}', headers=auth_headers(app))
-    stale_version = initial.get_json()['meta']['version']
-
-    with app.app_context():
-        user = scim_user(user_id)
-        user.displayed_name = 'Concurrent user update'
-        models.db.session.commit()
-        expected_password = user.password
-
-    current = client.get(f'/api/scim/v2/Users/{user_id}', headers=auth_headers(app))
-    current_version = current.get_json()['meta']['version']
-    assert current_version != stale_version
-
-    headers = {**auth_headers(app), 'If-Match': stale_version}
-    if method == 'PUT':
-        response = client.put(
-            f'/api/scim/v2/Users/{user_id}',
-            json={
-                'schemas': ['urn:ietf:params:scim:schemas:core:2.0:User'],
-                'id': user_id,
-                'userName': user_name,
-                'active': False,
-                'displayName': 'Rejected stale replacement',
-            },
-            headers=headers,
-        )
-    elif method == 'PATCH':
-        response = client.patch(
-            f'/api/scim/v2/Users/{user_id}',
-            json={
-                'schemas': ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
-                'Operations': [
-                    {'op': 'replace', 'path': 'active', 'value': False},
-                    {'op': 'replace', 'path': 'displayName', 'value': 'Rejected stale patch'},
-                ],
-            },
-            headers=headers,
-        )
-    else:
-        response = client.delete(f'/api/scim/v2/Users/{user_id}', headers=headers)
-
-    assert_precondition_failed(response)
-    with app.app_context():
-        user = scim_user(user_id)
-        assert user.enabled is True
-        assert user.displayed_name == 'Concurrent user update'
-        assert user.password == expected_password
-
-    current_headers = {**auth_headers(app), 'If-Match': current_version}
-    if method == 'PUT':
-        response = client.put(
-            f'/api/scim/v2/Users/{user_id}',
-            json={
-                'schemas': ['urn:ietf:params:scim:schemas:core:2.0:User'],
-                'id': user_id,
-                'userName': user_name,
-                'active': False,
-                'displayName': 'Accepted replacement',
-            },
-            headers=current_headers,
-        )
-        assert response.status_code == 200
-        assert response.get_json()['displayName'] == 'Accepted replacement'
-    elif method == 'PATCH':
-        response = client.patch(
-            f'/api/scim/v2/Users/{user_id}',
-            json={
-                'schemas': ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
-                'Operations': [{'op': 'replace', 'path': 'displayName', 'value': 'Accepted patch'}],
-            },
-            headers=current_headers,
-        )
-        assert response.status_code == 200
-        assert response.get_json()['displayName'] == 'Accepted patch'
-    else:
-        response = client.delete(f'/api/scim/v2/Users/{user_id}', headers=current_headers)
-        assert response.status_code == 204
-
-
-@pytest.mark.parametrize('method', ['PUT', 'PATCH', 'DELETE'])
-def test_scim_group_if_match_rejects_stale_without_changes(app, client, method):
-    with app.app_context():
-        group = create_group()
-        group_id = scim_id(group)
-        alias_address = group.email
-
-    initial = client.get(f'/api/scim/v2/Groups/{group_id}', headers=auth_headers(app))
-    stale_version = initial.get_json()['meta']['version']
-
-    with app.app_context():
-        group = scim_group(group_id)
-        models.permit_scim_managed_alias_edit(group)
-        group.comment = 'Concurrent group update'
-        models.db.session.commit()
-
-    current = client.get(f'/api/scim/v2/Groups/{group_id}', headers=auth_headers(app))
-    current_version = current.get_json()['meta']['version']
-    assert current_version != stale_version
-
-    headers = {**auth_headers(app), 'If-Match': stale_version}
-    if method == 'PUT':
-        response = client.put(
-            f'/api/scim/v2/Groups/{group_id}',
-            json=group_payload(
-                alias_address,
-                display_name='Rejected stale replacement',
-                external_destinations=['rejected@example.net'],
-            ),
-            headers=headers,
-        )
-    elif method == 'PATCH':
-        response = client.patch(
-            f'/api/scim/v2/Groups/{group_id}',
-            json={
-                'schemas': ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
-                'Operations': [
-                    {
-                        'op': 'replace',
-                        'path': (
-                            f'{GROUP_EXTENSION}:externalDestinations'
-                        ),
-                        'value': ['rejected@example.net'],
-                    }
-                ],
-            },
-            headers=headers,
-        )
-    else:
-        response = client.delete(f'/api/scim/v2/Groups/{group_id}', headers=headers)
-
-    assert_precondition_failed(response)
-    with app.app_context():
-        group = scim_group(group_id)
-        assert group.comment == 'Concurrent group update'
-        assert group.destination == ['original@example.net']
-
-    current_headers = {**auth_headers(app), 'If-Match': current_version}
-    if method == 'PUT':
-        response = client.put(
-            f'/api/scim/v2/Groups/{group_id}',
-            json=group_payload(
-                alias_address,
-                display_name='Accepted replacement',
-                external_destinations=['accepted@example.net'],
-            ),
-            headers=current_headers,
-        )
-        assert response.status_code == 200
-        assert response.get_json()['displayName'] == 'Accepted replacement'
-    elif method == 'PATCH':
-        response = client.patch(
-            f'/api/scim/v2/Groups/{group_id}',
-            json={
-                'schemas': ['urn:ietf:params:scim:api:messages:2.0:PatchOp'],
-                'Operations': [
-                    {
-                        'op': 'replace',
-                        'path': (
-                            f'{GROUP_EXTENSION}:externalDestinations'
-                        ),
-                        'value': ['accepted@example.net'],
-                    }
-                ],
-            },
-            headers=current_headers,
-        )
-        assert response.status_code == 200
-        assert response.get_json()[GROUP_EXTENSION][
-            'externalDestinations'
-        ] == ['accepted@example.net']
-    else:
-        response = client.delete(f'/api/scim/v2/Groups/{group_id}', headers=current_headers)
-        assert response.status_code == 204
 
 
 def test_scim_user_patch_rejects_password_change_without_side_effects(app, client, monkeypatch):
@@ -1071,45 +728,6 @@ def test_scim_deprovisioning_prunes_existing_sessions_after_commit(
     assert pruned_users == [user_email]
     with app.app_context():
         assert scim_user(user_id).enabled is False
-
-
-def test_scim_stale_deprovision_precondition_does_not_prune_sessions(
-    app,
-    client,
-    monkeypatch,
-):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='stale-deprovision'))
-    url = f'/api/scim/v2/Users/{user_id}'
-    stale_version = client.get(url, headers=auth_headers(app)).headers['ETag']
-    with app.app_context():
-        user = scim_user(user_id)
-        user.displayed_name = 'Concurrent change'
-        models.db.session.commit()
-
-    pruned_users = []
-    monkeypatch.setattr(
-        models.utils.MailuSessionExtension,
-        'prune_sessions',
-        lambda uid=None, keep=None, app=None: pruned_users.append(uid),
-    )
-    response = client.patch(
-        url,
-        json={
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': 'active',
-                'value': False,
-            }],
-        },
-        headers={**auth_headers(app), 'If-Match': stale_version},
-    )
-
-    assert_precondition_failed(response)
-    assert pruned_users == []
-    with app.app_context():
-        assert scim_user(user_id).enabled is True
 
 
 def test_scim_session_revocation_failure_does_not_roll_back_committed_user_change(
@@ -1206,59 +824,6 @@ def test_scim_sqlite_lock_refreshes_an_unexpired_identity(app):
         assert locked.user is cached
         assert locked.user.displayed_name == 'Concurrent user'
         models.db.session.rollback()
-
-
-def test_scim_bulk_continues_after_session_revocation_failure(
-    app,
-    client,
-    monkeypatch,
-):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='bulk-revoke-failure'))
-
-    def fail_revocation(**_kwargs):
-        raise RuntimeError('session store unavailable')
-
-    monkeypatch.setattr(
-        models.utils.MailuSessionExtension,
-        'prune_sessions',
-        fail_revocation,
-    )
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [
-                {
-                    'method': 'PATCH',
-                    'path': f'/Users/{user_id}',
-                    'data': {
-                        'schemas': [PATCH_SCHEMA],
-                        'Operations': [{
-                            'op': 'replace',
-                            'path': 'active',
-                            'value': False,
-                        }],
-                    },
-                },
-                {
-                    'method': 'POST',
-                    'path': '/Users',
-                    'bulkId': 'created-after-revocation-error',
-                    'data': {
-                        'schemas': [USER_SCHEMA],
-                        'userName': 'after-revocation-error@example.com',
-                    },
-                },
-            ],
-        },
-        headers=auth_headers(app),
-    )
-
-    assert [item['status'] for item in response.get_json()['Operations']] == ['200', '201']
-    with app.app_context():
-        assert scim_user(user_id).enabled is False
-        assert models.db.session.get(models.User, 'after-revocation-error@example.com') is not None
 
 
 def test_scim_create_and_get_user(app, client):
@@ -1721,501 +1286,6 @@ def test_scim_create_rejects_malformed_json(app, client):
     assert rv.get_json()['scimType'] == 'invalidSyntax'
 
 
-def test_scim_bulk_creates_user_and_group(app, client):
-    with app.app_context():
-        create_domain()
-
-    payload = {
-        'schemas': ['urn:ietf:params:scim:api:messages:2.0:BulkRequest'],
-        'Operations': [
-            {
-                'method': 'POST',
-                'path': '/Users',
-                'bulkId': 'user1',
-                'data': {
-                    'schemas': [USER_SCHEMA],
-                    'userName': 'bulkuser@example.com',
-                    'active': True,
-                },
-            },
-            {
-                'method': 'POST',
-                'path': '/Groups',
-                'bulkId': 'group1',
-                'data': group_payload(
-                    'bulkgroup@example.com',
-                    display_name='Bulk group',
-                    members=['bulkId:user1'],
-                ),
-            },
-        ],
-    }
-    rv = client.post('/api/scim/v2/Bulk', json=payload, headers=auth_headers(app))
-
-    assert rv.status_code == 200
-    data = rv.get_json()
-    assert data['schemas'] == ['urn:ietf:params:scim:api:messages:2.0:BulkResponse']
-    assert [operation['status'] for operation in data['Operations']] == ['201', '201']
-    assert [operation['method'] for operation in data['Operations']] == ['POST', 'POST']
-    assert all(operation['version'] for operation in data['Operations'])
-    with app.app_context():
-        assert models.db.session.get(models.User, 'bulkuser@example.com') is not None
-        alias = models.db.session.get(models.Alias, 'bulkgroup@example.com')
-        assert alias is not None
-        assert alias.destination == ['bulkuser@example.com']
-
-
-def test_scim_bulk_resolves_forward_bulk_id_dependencies(app, client):
-    with app.app_context():
-        create_domain()
-
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [
-                {
-                    'method': 'POST',
-                    'path': '/Groups',
-                    'bulkId': 'group-first',
-                    'data': group_payload(
-                        'forward-group@example.com',
-                        display_name='Forward group',
-                        members=['bulkId:user-later'],
-                    ),
-                },
-                {
-                    'method': 'POST',
-                    'path': '/Users',
-                    'bulkId': 'user-later',
-                    'data': {
-                        'schemas': [USER_SCHEMA],
-                        'userName': 'forward-user@example.com',
-                    },
-                },
-            ],
-        },
-        headers=auth_headers(app),
-    )
-
-    assert [item['status'] for item in response.get_json()['Operations']] == ['201', '201']
-    with app.app_context():
-        group = models.db.session.get(models.Alias, 'forward-group@example.com')
-        assert group.destination == ['forward-user@example.com']
-
-
-def test_scim_bulk_rejects_circular_bulk_id_dependencies_without_partial_commit(
-    app,
-    client,
-):
-    with app.app_context():
-        create_domain()
-
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'failOnErrors': 0,
-            'Operations': [
-                {
-                    'method': 'POST',
-                    'path': '/Groups',
-                    'bulkId': 'group-a',
-                    'data': group_payload(
-                        'group-a@example.com',
-                        display_name='Group A',
-                        members=['bulkId:group-b'],
-                    ),
-                },
-                {
-                    'method': 'POST',
-                    'path': '/Groups',
-                    'bulkId': 'group-b',
-                    'data': group_payload(
-                        'group-b@example.com',
-                        display_name='Group B',
-                        members=[
-                            'bulkId:group-a',
-                            'not-an-id',
-                        ],
-                    ),
-                },
-            ],
-        },
-        headers=auth_headers(app),
-    )
-
-    assert [item['status'] for item in response.get_json()['Operations']] == ['409', '409']
-    with app.app_context():
-        group_a = models.db.session.get(models.Alias, 'group-a@example.com')
-        group_b = models.db.session.get(models.Alias, 'group-b@example.com')
-        assert group_a is None
-        assert group_b is None
-
-
-def test_scim_bulk_stops_after_fail_on_errors(app, client):
-    payload = {
-        'schemas': [BULK_SCHEMA],
-        'failOnErrors': 1,
-        'Operations': [
-            {
-                'method': 'POST',
-                'path': '/Users',
-                'bulkId': 'missing',
-                'data': {
-                    'schemas': [USER_SCHEMA],
-                    'userName': 'missing@example.com',
-                },
-            },
-            {
-                'method': 'POST',
-                'path': '/Users',
-                'bulkId': 'never',
-                'data': {
-                    'schemas': [USER_SCHEMA],
-                    'userName': 'never@example.com',
-                },
-            },
-        ],
-    }
-    rv = client.post('/api/scim/v2/Bulk', json=payload, headers=auth_headers(app))
-
-    assert rv.status_code == 200
-    operations = rv.get_json()['Operations']
-    assert len(operations) == 1
-    assert operations[0]['status'] == '404'
-
-
-@pytest.mark.parametrize('resource_type', ['Users', 'Groups'])
-def test_scim_bulk_version_rejects_stale_resource_without_changes(app, client, resource_type):
-    with app.app_context():
-        resource = create_user() if resource_type == 'Users' else create_group()
-        resource_id = scim_id(resource)
-    url = f'/api/scim/v2/{resource_type}/{resource_id}'
-    stale_version = client.get(url, headers=auth_headers(app)).headers['ETag']
-
-    with app.app_context():
-        if resource_type == 'Users':
-            resource = scim_user(resource_id)
-            resource.displayed_name = 'Concurrent user'
-        else:
-            resource = scim_group(resource_id)
-            models.permit_scim_managed_alias_edit(resource)
-            resource.comment = 'Concurrent group'
-        models.db.session.commit()
-
-    if resource_type == 'Users':
-        patch = {
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': 'displayName',
-                'value': 'Rejected',
-            }],
-        }
-    else:
-        patch = {
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': f'{GROUP_EXTENSION}:externalDestinations',
-                'value': ['rejected@example.net'],
-            }],
-        }
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'PATCH',
-                'path': f'/{resource_type}/{resource_id}',
-                'version': stale_version,
-                'data': patch,
-            }],
-        },
-        headers=auth_headers(app),
-    )
-
-    assert response.status_code == 200
-    operation = response.get_json()['Operations'][0]
-    assert operation['method'] == 'PATCH'
-    assert operation['status'] == '412'
-    assert operation['response']['status'] == '412'
-    assert operation['location'].endswith(f'/{resource_type}/{resource_id}')
-    with app.app_context():
-        if resource_type == 'Users':
-            assert scim_user(resource_id).displayed_name == 'Concurrent user'
-        else:
-            group = scim_group(resource_id)
-            assert group.comment == 'Concurrent group'
-            assert group.destination == ['original@example.net']
-
-
-def test_scim_bulk_delete_response_includes_resource_location(app, client):
-    with app.app_context():
-        group_id = scim_id(create_group(localpart='bulk-delete-location'))
-
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'DELETE',
-                'path': f'/Groups/{group_id}',
-            }],
-        },
-        headers=auth_headers(app),
-    )
-
-    operation = response.get_json()['Operations'][0]
-    assert operation['status'] == '204'
-    assert operation['location'].endswith(f'/Groups/{group_id}')
-    with app.app_context():
-        assert scim_group(group_id) is None
-
-
-def test_scim_bulk_does_not_leak_failed_operation_state_into_later_commit(app, client):
-    with app.app_context():
-        group = create_group(localpart='bulk-rollback')
-        group_id = scim_id(group)
-        group_email = group.email
-    invalid_group = group_payload(
-        group_email,
-        display_name='Must roll back',
-    )
-    invalid_group['id'] = group_id
-    invalid_group['members'] = [{}]
-
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [
-                {
-                    'method': 'PUT',
-                    'path': f'/Groups/{group_id}',
-                    'data': invalid_group,
-                },
-                {
-                    'method': 'POST',
-                    'path': '/Users',
-                    'bulkId': 'commit-after-error',
-                    'data': {
-                        'schemas': [USER_SCHEMA],
-                        'userName': 'committed@example.com',
-                    },
-                },
-            ],
-        },
-        headers=auth_headers(app),
-    )
-
-    assert [item['status'] for item in response.get_json()['Operations']] == ['400', '201']
-    with app.app_context():
-        group = scim_group(group_id)
-        assert group.comment == 'Original group'
-        assert group.destination == ['original@example.net']
-        assert models.db.session.get(models.User, 'committed@example.com') is not None
-
-
-def test_scim_bulk_ignores_outer_if_match_and_preserves_absent_version_behavior(app, client):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='bulk-outer-header'))
-
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'PATCH',
-                'path': f'/Users/{user_id}',
-                'data': {
-                    'schemas': [PATCH_SCHEMA],
-                    'Operations': [{
-                        'op': 'replace',
-                        'path': 'displayName',
-                        'value': 'Bulk update',
-                    }],
-                },
-            }],
-        },
-        headers={**auth_headers(app), 'If-Match': '"outer-request-tag"'},
-    )
-
-    operation = response.get_json()['Operations'][0]
-    assert operation['status'] == '200'
-    assert operation['version'] == operation['response']['meta']['version']
-    assert operation['response']['displayName'] == 'Bulk update'
-
-
-@pytest.mark.parametrize(
-    ('payload', 'detail'),
-    [
-        (
-            {
-                'schemas': [BULK_SCHEMA],
-                'Operations': [{
-                    'method': 'POST',
-                    'path': '/Users',
-                    'data': {'userName': 'x@example.com'},
-                }],
-            },
-            'POST bulk operations require a non-empty bulkId',
-        ),
-        (
-            {
-                'schemas': [BULK_SCHEMA],
-                'Operations': [
-                    {'method': 'POST', 'path': '/Users', 'bulkId': 'duplicate', 'data': {}},
-                    {'method': 'POST', 'path': '/Groups', 'bulkId': 'duplicate', 'data': {}},
-                ],
-            },
-            "Duplicate bulkId 'duplicate'",
-        ),
-        (
-            {
-                'schemas': [BULK_SCHEMA],
-                'failOnErrors': 'not-an-integer',
-                'Operations': [{
-                    'method': 'DELETE',
-                    'path': '/Users/a@example.com',
-                }],
-            },
-            'failOnErrors must be a non-negative integer',
-        ),
-        (
-            {
-                'schemas': [BULK_SCHEMA],
-                'failOnErrors': -1,
-                'Operations': [{
-                    'method': 'DELETE',
-                    'path': '/Users/a@example.com',
-                }],
-            },
-            'failOnErrors must be a non-negative integer',
-        ),
-    ],
-)
-def test_scim_bulk_rejects_invalid_request_contract(app, client, payload, detail):
-    response = client.post('/api/scim/v2/Bulk', json=payload, headers=auth_headers(app))
-
-    assert response.status_code == 400
-    assert response.get_json()['detail'] == detail
-
-
-def test_scim_bulk_enforces_advertised_payload_limit_before_json_parsing(app, client):
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        data=b'x' * (1048576 + 1),
-        headers=auth_headers(app),
-    )
-
-    assert response.status_code == 413
-    assert response.content_type == 'application/scim+json'
-    assert response.get_json()['detail'] == 'Bulk request exceeds maxPayloadSize'
-
-
-def test_scim_bulk_validation_error_includes_non_post_resource_location(app, client):
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'PATCH',
-                'path': '/Users/invalid-data@example.com',
-                'data': [],
-            }],
-        },
-        headers=auth_headers(app),
-    )
-
-    operation = response.get_json()['Operations'][0]
-    assert operation['status'] == '400'
-    assert operation['location'].endswith('/Users/invalid-data@example.com')
-
-
-@pytest.mark.parametrize('method', ['PUT', 'PATCH', 'DELETE'])
-def test_scim_bulk_accepts_canonical_percent_encoded_resource_paths(
-    app,
-    client,
-    method,
-):
-    with app.app_context():
-        user = create_user(localpart=f'bulk-{method.lower()}#question?percent%')
-        user_id = scim_id(user)
-        user_email = user.email
-    direct_path = f'/api/scim/v2/Users/{urllib.parse.quote(user_id, safe="@")}'
-    direct = client.get(direct_path, headers=auth_headers(app))
-    location = direct.get_json()['meta']['location']
-    bulk_path = urllib.parse.urlsplit(location).path.split('/scim/v2', 1)[1]
-    if method == 'PUT':
-        data = {
-            'schemas': [USER_SCHEMA],
-            'userName': user_email,
-            'displayName': 'Bulk encoded PUT',
-        }
-    elif method == 'PATCH':
-        data = {
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': 'displayName',
-                'value': 'Bulk encoded PATCH',
-            }],
-        }
-    else:
-        data = None
-    operation = {
-        'method': method,
-        'path': bulk_path,
-    }
-    if data is not None:
-        operation['data'] = data
-
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [operation],
-        },
-        headers=auth_headers(app),
-    )
-
-    result = response.get_json()['Operations'][0]
-    assert result['status'] == ('204' if method == 'DELETE' else '200')
-    assert result['location'] == location
-    with app.app_context():
-        user = scim_user(user_id)
-        if method == 'DELETE':
-            assert user.enabled is False
-        else:
-            assert user.displayed_name == f'Bulk encoded {method}'
-
-
-@pytest.mark.parametrize('path', [
-    'https://evil.example/Users/alice@example.com',
-    '//[',
-    '/Users/alice@example.com?active=false',
-    '/Users/alice@example.com#fragment',
-])
-def test_scim_bulk_rejects_non_relative_resource_paths(app, client, path):
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'DELETE',
-                'path': path,
-            }],
-        },
-        headers=auth_headers(app),
-    )
-
-    operation = response.get_json()['Operations'][0]
-    assert operation['status'] == '400'
-    assert operation['response']['scimType'] == 'invalidPath'
-
-
 @pytest.mark.parametrize('resource_type', ['Users', 'Groups'])
 def test_scim_unknown_opaque_resource_id_returns_scim_404(app, client, resource_type):
     response = client.get(
@@ -2464,7 +1534,6 @@ def test_scim_attributes_projection_applies_to_single_and_list_resources(app, cl
     )
     assert user.status_code == 200
     assert set(user.get_json()) == {'schemas', 'id', 'userName'}
-    assert user.headers['ETag']
 
     users = client.get(
         '/api/scim/v2/Users?excludedAttributes=displayName,name,emails,active,meta',
@@ -2489,7 +1558,6 @@ def test_scim_attributes_projection_applies_to_single_and_list_resources(app, cl
         'members',
     }, group_payload
     assert group_payload['members'] == []
-    assert group.headers['ETag']
 
     groups = client.get(
         '/api/scim/v2/Groups?excludedAttributes=displayName,members,meta',
@@ -2579,7 +1647,6 @@ def test_scim_projection_applies_to_mutation_responses_but_not_discovery(app, cl
     )
     assert replaced.status_code == 200
     assert set(replaced.get_json()) == {'schemas', 'id', 'userName'}
-    assert replaced.headers['ETag']
     assert replaced.headers['Content-Location']
     with app.app_context():
         assert scim_user(user_id).displayed_name == 'Projected mutation'
@@ -2650,7 +1717,7 @@ def test_scim_schema_uri_matching_is_case_insensitive(app, client):
     assert response.status_code == 201
 
 
-def test_scim_put_patch_and_bulk_require_their_schema_envelopes(app, client):
+def test_scim_put_and_patch_require_their_schema_envelopes(app, client):
     with app.app_context():
         user = create_user(localpart='schema-envelope')
         user_id = scim_id(user)
@@ -2672,28 +1739,8 @@ def test_scim_put_patch_and_bulk_require_their_schema_envelopes(app, client):
         },
         headers=auth_headers(app),
     )
-    bulk_response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'Operations': [{
-                'method': 'PATCH',
-                'path': f'/Users/{user_id}',
-                'data': {
-                    'schemas': [PATCH_SCHEMA],
-                    'Operations': [{
-                        'op': 'replace',
-                        'path': 'displayName',
-                        'value': 'Must not change',
-                    }],
-                },
-            }],
-        },
-        headers=auth_headers(app),
-    )
-
     assert put_response.status_code == 400
     assert patch_response.status_code == 400
-    assert bulk_response.status_code == 400
     with app.app_context():
         assert scim_user(user_id).displayed_name == 'Original user'
 
@@ -2759,7 +1806,7 @@ def test_scim_rejects_case_equivalent_attribute_collisions_without_mutation(
         assert models.db.session.get(models.User, 'ambiguous@example.com') is None
 
 
-def test_scim_rejects_case_equivalent_patch_and_bulk_keys_without_mutation(app, client):
+def test_scim_rejects_case_equivalent_patch_keys_without_mutation(app, client):
     with app.app_context():
         user_id = scim_id(create_user(localpart='ambiguous-operation'))
 
@@ -2776,31 +1823,8 @@ def test_scim_rejects_case_equivalent_patch_and_bulk_keys_without_mutation(app, 
         },
         headers=auth_headers(app),
     )
-    bulk_response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'PATCH',
-                'METHOD': 'DELETE',
-                'path': f'/Users/{user_id}',
-                'data': {
-                    'schemas': [PATCH_SCHEMA],
-                    'Operations': [{
-                        'op': 'replace',
-                        'path': 'active',
-                        'value': False,
-                    }],
-                },
-            }],
-        },
-        headers=auth_headers(app),
-    )
-
     assert patch_response.status_code == 400
     assert patch_response.get_json()['scimType'] == 'invalidSyntax'
-    assert bulk_response.status_code == 400
-    assert bulk_response.get_json()['scimType'] == 'invalidSyntax'
     with app.app_context():
         assert scim_user(user_id).enabled is True
 
@@ -2836,14 +1860,12 @@ def test_scim_rejects_nested_exact_duplicate_json_names_without_mutation(app, cl
     with app.app_context():
         user_id = scim_id(create_user(localpart='nested-duplicate'))
 
-    response = client.post(
-        '/api/scim/v2/Bulk',
+    response = client.patch(
+        f'/api/scim/v2/Users/{user_id}',
         data=(
-            '{"schemas":["' + BULK_SCHEMA + '"],"Operations":[{'
-            '"method":"PATCH","method":"DELETE",'
-            '"path":"/Users/' + user_id + '",'
-            '"data":{"schemas":["' + PATCH_SCHEMA + '"],"Operations":[{'
-            '"op":"replace","path":"active","value":false}]}}]}'
+            '{"schemas":["' + PATCH_SCHEMA + '"],"Operations":[{'
+            '"op":"replace","op":"remove",'
+            '"path":"active","value":false}]}'
         ),
         headers=auth_headers(app),
     )
@@ -2855,240 +1877,3 @@ def test_scim_rejects_nested_exact_duplicate_json_names_without_mutation(app, cl
         assert scim_user(user_id).enabled is True
 
 
-@pytest.mark.parametrize(
-    'malformed',
-    [
-        'unquoted',
-        'lowercase-weak',
-        'wildcard-list',
-        'unterminated',
-        'space-in-opaque-tag',
-    ],
-)
-def test_scim_rejects_malformed_if_match_without_mutation(
-    app,
-    client,
-    malformed,
-):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart=f'malformed-{malformed}'))
-
-    url = f'/api/scim/v2/Users/{user_id}'
-    version = client.get(url, headers=auth_headers(app)).headers['ETag']
-    values = {
-        'unquoted': version[1:-1],
-        'lowercase-weak': f'w/{version}',
-        'wildcard-list': f'*, {version}',
-        'unterminated': version[:-1],
-        'space-in-opaque-tag': '"invalid entity tag"',
-    }
-    response = client.patch(
-        url,
-        json={
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': 'displayName',
-                'value': 'Must not change',
-            }],
-        },
-        headers={**auth_headers(app), 'If-Match': values[malformed]},
-    )
-
-    assert response.status_code == 400
-    assert response.content_type == 'application/scim+json'
-    assert response.get_json()['scimType'] == 'invalidValue'
-    with app.app_context():
-        assert scim_user(user_id).displayed_name == 'Original user'
-
-
-def test_scim_rejects_malformed_if_none_match(app, client):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='malformed-if-none-match'))
-
-    url = f'/api/scim/v2/Users/{user_id}'
-    version = client.get(url, headers=auth_headers(app)).headers['ETag']
-    response = client.get(
-        url,
-        headers={**auth_headers(app), 'If-None-Match': version[1:-1]},
-    )
-
-    assert response.status_code == 400
-    assert response.content_type == 'application/scim+json'
-    assert response.get_json()['scimType'] == 'invalidValue'
-
-
-def test_scim_accepts_empty_entity_tag_list_elements(app, client):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='empty-etag-elements'))
-
-    url = f'/api/scim/v2/Users/{user_id}'
-    version = client.get(url, headers=auth_headers(app)).headers['ETag']
-    empty_only = client.patch(
-        url,
-        json={
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': 'displayName',
-                'value': 'Must not change',
-            }],
-        },
-        headers={**auth_headers(app), 'If-Match': ','},
-    )
-    assert_precondition_failed(empty_only)
-
-    comma_in_opaque_tag = client.patch(
-        url,
-        json={
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': 'displayName',
-                'value': 'Must not change',
-            }],
-        },
-        headers={**auth_headers(app), 'If-Match': '"valid,opaque-tag"'},
-    )
-    assert_precondition_failed(comma_in_opaque_tag)
-
-    response = client.patch(
-        url,
-        json={
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': 'displayName',
-                'value': 'Empty elements ignored',
-            }],
-        },
-        headers={**auth_headers(app), 'If-Match': f', {version},,'},
-    )
-
-    assert response.status_code == 200
-    assert response.get_json()['displayName'] == 'Empty elements ignored'
-
-
-def test_scim_accepts_ows_around_entity_tag_field_values(app, client):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='etag-ows'))
-
-    url = f'/api/scim/v2/Users/{user_id}'
-    version = client.get(url, headers=auth_headers(app)).headers['ETag']
-    changed = client.patch(
-        url,
-        json={
-            'schemas': [PATCH_SCHEMA],
-            'Operations': [{
-                'op': 'replace',
-                'path': 'displayName',
-                'value': 'OWS accepted',
-            }],
-        },
-        headers={**auth_headers(app), 'If-Match': f' \t{version}\t '},
-    )
-
-    assert changed.status_code == 200
-    current_version = changed.headers['ETag']
-    not_modified = client.get(
-        url,
-        headers={
-            **auth_headers(app),
-            'If-None-Match': f' \tW/{current_version}\t ',
-        },
-    )
-    assert not_modified.status_code == 304
-
-
-def test_scim_rejects_large_malformed_bulk_version_in_linear_time(app, client):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='large-malformed-version'))
-
-    started = time.monotonic()
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'DELETE',
-                'path': f'/Users/{user_id}',
-                'version': (' ' * 24000) + 'x',
-            }],
-        },
-        headers=auth_headers(app),
-    )
-    elapsed = time.monotonic() - started
-
-    assert elapsed < 1.0
-    assert response.status_code == 200
-    operation = response.get_json()['Operations'][0]
-    assert operation['status'] == '400'
-    assert operation['response']['scimType'] == 'invalidValue'
-    with app.app_context():
-        assert scim_user(user_id).enabled is True
-
-
-def test_scim_validates_if_none_match_before_missing_resource(app, client):
-    response = client.put(
-        '/api/scim/v2/Users/missing@example.com',
-        json={
-            'schemas': [USER_SCHEMA],
-            'userName': 'missing@example.com',
-        },
-        headers={**auth_headers(app), 'If-None-Match': 'unquoted'},
-    )
-
-    assert response.status_code == 400
-    assert response.content_type == 'application/scim+json'
-    assert response.get_json()['scimType'] == 'invalidValue'
-
-
-def test_scim_bulk_rejects_malformed_version_without_mutation(app, client):
-    with app.app_context():
-        user_id = scim_id(create_user(localpart='malformed-bulk-version'))
-
-    url = f'/api/scim/v2/Users/{user_id}'
-    version = client.get(url, headers=auth_headers(app)).headers['ETag']
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'PATCH',
-                'path': f'/Users/{user_id}',
-                'version': version[1:-1],
-                'data': {
-                    'schemas': [PATCH_SCHEMA],
-                    'Operations': [{
-                        'op': 'replace',
-                        'path': 'displayName',
-                        'value': 'Must not change',
-                    }],
-                },
-            }],
-        },
-        headers=auth_headers(app),
-    )
-
-    assert response.status_code == 200
-    operation = response.get_json()['Operations'][0]
-    assert operation['status'] == '400'
-    assert operation['response']['scimType'] == 'invalidValue'
-    with app.app_context():
-        assert scim_user(user_id).displayed_name == 'Original user'
-
-
-def test_scim_bulk_rejects_empty_operations_with_invalid_value(app, client):
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [],
-        },
-        headers=auth_headers(app),
-    )
-
-    assert response.status_code == 400
-    assert response.content_type == 'application/scim+json'
-    assert response.get_json()['scimType'] == 'invalidValue'
-    assert response.get_json()['detail'] == 'Operations must not be empty'

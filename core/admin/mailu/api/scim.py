@@ -1,5 +1,3 @@
-import hashlib
-import json
 import re
 import secrets
 import urllib.parse
@@ -9,9 +7,7 @@ import sqlalchemy
 import validators
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import contains_eager, joinedload, selectinload
-from werkzeug.datastructures import ETags
 from werkzeug.exceptions import HTTPException
-from werkzeug.http import unquote_etag
 
 from . import common
 from .. import models, scim_scope, utils
@@ -23,15 +19,10 @@ SCIM_GROUP_EXTENSION = 'https://mailu.io/schemas/scim/2.0/Group'
 SCIM_LIST_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:ListResponse'
 SCIM_PATCH_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:PatchOp'
 SCIM_ERROR_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:Error'
-SCIM_BULK_REQUEST_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:BulkRequest'
-SCIM_BULK_RESPONSE_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:BulkResponse'
 SCIM_SCHEMA_SCHEMA = 'urn:ietf:params:scim:schemas:core:2.0:Schema'
 
 blueprint = flask.Blueprint('scim', __name__)
-_IF_MATCH_FROM_REQUEST = object()
 _UNCHANGED = object()
-SCIM_MAX_BULK_OPERATIONS = 100
-SCIM_MAX_BULK_PAYLOAD_SIZE = 1048576
 _FILTER_PATTERN = re.compile(r'^\s*([A-Za-z][A-Za-z0-9.]*)\s+eq\s+"([^"]*)"\s*$', re.IGNORECASE)
 _MEMBER_FILTER_PATTERN = re.compile(
     r'^\s*members\s*\[\s*value\s+eq\s+"([^"]+)"\s*\]\s*$',
@@ -54,19 +45,15 @@ _SCIM_KEY_CASES = {
         '$ref',
         'active',
         'aliasAddress',
-        'bulkId',
-        'data',
         'displayName',
         'emails',
         'externalId',
         'externalDestinations',
-        'failOnErrors',
         'familyName',
         'formatted',
         'givenName',
         'id',
         'members',
-        'method',
         'name',
         'op',
         'password',
@@ -76,7 +63,6 @@ _SCIM_KEY_CASES = {
         'type',
         'userName',
         'value',
-        'version',
         SCIM_GROUP_EXTENSION,
     )
 }
@@ -92,7 +78,6 @@ _USER_PROJECTION_PATHS = {
     ('meta',),
     ('meta', 'location'),
     ('meta', 'resourcetype'),
-    ('meta', 'version'),
     ('name',),
     ('name', 'formatted'),
     ('password',),
@@ -111,7 +96,6 @@ _GROUP_PROJECTION_PATHS = {
     ('meta',),
     ('meta', 'location'),
     ('meta', 'resourcetype'),
-    ('meta', 'version'),
     ('schemas',),
     (SCIM_GROUP_EXTENSION.casefold(),),
     (SCIM_GROUP_EXTENSION.casefold(), 'aliasaddress'),
@@ -320,10 +304,7 @@ def _scim_response(payload, status=200):
     if isinstance(original_payload, dict):
         meta = original_payload.get('meta')
         if isinstance(meta, dict):
-            version = meta.get('version')
             location = meta.get('location')
-            if isinstance(version, str):
-                response.headers['ETag'] = version
             if isinstance(location, str):
                 response.headers['Content-Location'] = location
                 if status == 201:
@@ -339,68 +320,11 @@ def _response_payload(response):
     return response.get_json(silent=True)
 
 
-def _not_modified(version):
-    response = flask.Response(status=304)
-    response.headers['ETag'] = version
-    return response
-
-
-def _resource_version(resource):
-    if isinstance(resource, models.ScimResource):
-        state = {
-            'externalId': resource.external_id,
-            'id': resource.id,
-            'resourceType': resource.resource_type,
-            'subjectAddress': resource.subject_address,
-        }
-        if resource.resource_type == 'User' and resource.user is not None:
-            state.update({
-                'active': resource.user.enabled,
-                'displayName': resource.user.displayed_name,
-                'userName': resource.user.email,
-            })
-        elif resource.resource_type == 'Group' and resource.alias is not None:
-            state.update({
-                'aliasAddress': resource.alias.email,
-                'displayName': resource.alias.comment or resource.alias.email,
-                'externalDestinations': sorted(
-                    destination.destination
-                    for destination in resource.destinations
-                ),
-                'members': sorted(
-                    edge.member_id
-                    for edge in resource.member_edges
-                ),
-            })
-    elif isinstance(resource, models.User):
-        state = {
-            'active': resource.enabled,
-            'displayName': resource.displayed_name,
-            'id': resource.email,
-        }
-    elif isinstance(resource, models.Alias):
-        state = {
-            'displayName': resource.comment,
-            'id': resource.email,
-            'members': list(resource.destination),
-        }
-    else:
-        state = {
-            'created': getattr(resource, 'created_at', None),
-            'updated': getattr(resource, 'updated_at', None),
-        }
-    encoded = json.dumps(state, default=str, separators=(',', ':'), sort_keys=True).encode()
-    return f'"{hashlib.sha256(encoded).hexdigest()}"'
-
-
 def _resource_meta(resource_type, collection, resource_id, model):
     meta = {
         'resourceType': resource_type,
         'location': _resource_location(collection, resource_id),
     }
-    version = _resource_version(model)
-    if version:
-        meta['version'] = version
     return meta
 
 
@@ -424,128 +348,6 @@ def _locked_resource(model, resource_id):
         models.db.session.rollback()
         flask.current_app.logger.exception('SCIM database lock failed')
         return None, _scim_error(500, 'The SCIM resource could not be locked')
-
-
-def _parse_entity_tags(value, field_name):
-    if not isinstance(value, str):
-        return None, _scim_error(
-            400,
-            f'{field_name} must be an entity-tag string',
-            'invalidValue',
-        )
-
-    def invalid():
-        return None, _scim_error(
-            400,
-            f'{field_name} must contain valid HTTP entity-tags',
-            'invalidValue',
-        )
-
-    length = len(value)
-    start = 0
-    while start < length and value[start] in ' \t':
-        start += 1
-    end = length
-    while end > start and value[end - 1] in ' \t':
-        end -= 1
-    if end - start == 1 and value[start] == '*':
-        return ETags(star_tag=True), None
-
-    strong = []
-    weak = []
-    position = 0
-    while True:
-        while position < length and value[position] in ' \t':
-            position += 1
-        if position == length:
-            return ETags(strong, weak), None
-        if value[position] == ',':
-            position += 1
-            continue
-
-        is_weak = value.startswith('W/', position)
-        if is_weak:
-            position += 2
-        if position == length or value[position] != '"':
-            return invalid()
-        position += 1
-        tag_start = position
-        while position < length and value[position] != '"':
-            codepoint = ord(value[position])
-            if not (
-                codepoint == 0x21
-                or 0x23 <= codepoint <= 0x7e
-                or 0x80 <= codepoint <= 0xff
-            ):
-                return invalid()
-            position += 1
-        if position == length:
-            return invalid()
-        tag = value[tag_start:position]
-        position += 1
-        (weak if is_weak else strong).append(tag)
-
-        while position < length and value[position] in ' \t':
-            position += 1
-        if position == length:
-            return ETags(strong, weak), None
-        if value[position] != ',':
-            return invalid()
-        position += 1
-
-
-def _if_match_error(resource, value=_IF_MATCH_FROM_REQUEST):
-    if value is _IF_MATCH_FROM_REQUEST:
-        value = flask.request.headers.get('If-Match')
-        field_name = 'If-Match'
-    else:
-        field_name = 'version'
-    if value is None:
-        return None
-    candidates, error = _parse_entity_tags(value, field_name)
-    if error:
-        return error
-    if resource is None:
-        return _scim_error(412, 'If-Match does not match the current resource version')
-    current = _resource_version(resource)
-    current_opaque, current_is_weak = unquote_etag(current)
-    if candidates.star_tag or (not current_is_weak and candidates.contains(current_opaque)):
-        return None
-    return _scim_error(412, 'If-Match does not match the current resource version')
-
-
-def _conditional_read_response(resource):
-    error = _if_match_error(resource)
-    if error:
-        return error
-    value = flask.request.headers.get('If-None-Match')
-    if value is None:
-        return None
-    candidates, error = _parse_entity_tags(value, 'If-None-Match')
-    if error:
-        return error
-    current = _resource_version(resource)
-    current_opaque, _ = unquote_etag(current)
-    if candidates.star_tag or candidates.contains_weak(current_opaque):
-        return _not_modified(current)
-    return None
-
-
-def _if_none_match_error(resource, value=_IF_MATCH_FROM_REQUEST):
-    if value is _IF_MATCH_FROM_REQUEST:
-        value = flask.request.headers.get('If-None-Match')
-    if value is None:
-        return None
-    candidates, error = _parse_entity_tags(value, 'If-None-Match')
-    if error:
-        return error
-    if resource is None:
-        return None
-    current = _resource_version(resource)
-    current_opaque, _ = unquote_etag(current)
-    if candidates.star_tag or candidates.contains_weak(current_opaque):
-        return _scim_error(412, 'If-None-Match matches the current resource version')
-    return None
 
 
 def _scim_error(status, detail, scim_type=None):
@@ -1007,12 +809,6 @@ def _member_values(data):
         if not isinstance(value, str) or not value.strip():
             return None, _scim_error(400, 'member values must be non-empty strings', 'invalidValue')
         value = value.strip()
-        if value.startswith('bulkId:'):
-            return None, _scim_error(
-                400,
-                f'Member {value!r} references an unresolved bulkId',
-                'invalidValue',
-            )
         if value not in values:
             values.append(value)
     return values, None
@@ -1627,18 +1423,14 @@ def service_provider_config():
     return _scim_response({
         'schemas': ['urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig'],
         'patch': {'supported': True},
-        'bulk': {
-            'supported': True,
-            'maxOperations': SCIM_MAX_BULK_OPERATIONS,
-            'maxPayloadSize': SCIM_MAX_BULK_PAYLOAD_SIZE,
-        },
+        'bulk': {'supported': False, 'maxOperations': 0, 'maxPayloadSize': 0},
         # Mailu implements only two exact-equality convenience filters per
         # resource. That is not RFC 7644 filter support and must not be
         # advertised as such.
         'filter': {'supported': False, 'maxResults': 200},
         'changePassword': {'supported': False},
         'sort': {'supported': False},
-        'etag': {'supported': True},
+        'etag': {'supported': False},
         'authenticationSchemes': [{
             'type': 'oauthbearertoken',
             'name': 'Bearer',
@@ -2094,17 +1886,12 @@ def _get_group_response(group_id):
     resource = _get_group(group_id)
     if not resource:
         return _scim_error(404, f'Group {group_id} cannot be found')
-    conditional = _conditional_read_response(resource)
-    if conditional:
-        return conditional
     return _scim_response(_make_group_resource(resource))
 
 
 def _replace_group_response(
     group_id,
     data,
-    if_match=_IF_MATCH_FROM_REQUEST,
-    if_none_match=_IF_MATCH_FROM_REQUEST,
 ):
     group_id, error = _resource_id(group_id, 'Group')
     if error:
@@ -2112,14 +1899,6 @@ def _replace_group_response(
     try:
         models.lock_scim_graph()
         resource = _get_scim_for_update(group_id, 'Group')
-        error = _if_match_error(resource, if_match)
-        if error:
-            models.db.session.rollback()
-            return error
-        error = _if_none_match_error(resource, if_none_match)
-        if error:
-            models.db.session.rollback()
-            return error
         if not resource:
             models.db.session.rollback()
             return _scim_error(404, f'Group {group_id} cannot be found')
@@ -2159,8 +1938,6 @@ def _replace_group_response(
 def _patch_group_response(
     group_id,
     data,
-    if_match=_IF_MATCH_FROM_REQUEST,
-    if_none_match=_IF_MATCH_FROM_REQUEST,
 ):
     error = _schema_error(data, SCIM_PATCH_SCHEMA)
     if error:
@@ -2171,14 +1948,6 @@ def _patch_group_response(
     try:
         models.lock_scim_graph()
         resource = _get_scim_for_update(group_id, 'Group')
-        error = _if_match_error(resource, if_match)
-        if error:
-            models.db.session.rollback()
-            return error
-        error = _if_none_match_error(resource, if_none_match)
-        if error:
-            models.db.session.rollback()
-            return error
         if not resource:
             models.db.session.rollback()
             return _scim_error(404, f'Group {group_id} cannot be found')
@@ -2224,8 +1993,6 @@ def _patch_group_response(
 
 def _delete_group_response(
     group_id,
-    if_match=_IF_MATCH_FROM_REQUEST,
-    if_none_match=_IF_MATCH_FROM_REQUEST,
 ):
     group_id, error = _resource_id(group_id, 'Group')
     if error:
@@ -2233,14 +2000,6 @@ def _delete_group_response(
     try:
         models.lock_scim_graph()
         resource = _get_scim_for_update(group_id, 'Group')
-        error = _if_match_error(resource, if_match)
-        if error:
-            models.db.session.rollback()
-            return error
-        error = _if_none_match_error(resource, if_none_match)
-        if error:
-            models.db.session.rollback()
-            return error
         if not resource:
             models.db.session.rollback()
             return _scim_error(404, f'Group {group_id} cannot be found')
@@ -2456,17 +2215,12 @@ def get_user(user_id):
     resource = _get_user(user_id)
     if not resource:
         return _scim_error(404, f'User {user_id} cannot be found')
-    conditional = _conditional_read_response(resource)
-    if conditional:
-        return conditional
     return _scim_response(_make_user_resource(resource))
 
 
 def _replace_user_response(
     user_id,
     data,
-    if_match=_IF_MATCH_FROM_REQUEST,
-    if_none_match=_IF_MATCH_FROM_REQUEST,
 ):
     error = _schema_error(data, SCIM_USER_SCHEMA)
     if error:
@@ -2477,14 +2231,6 @@ def _replace_user_response(
     try:
         models.lock_scim_graph()
         resource = _get_scim_for_update(user_id, 'User')
-        error = _if_match_error(resource, if_match)
-        if error:
-            models.db.session.rollback()
-            return error
-        error = _if_none_match_error(resource, if_none_match)
-        if error:
-            models.db.session.rollback()
-            return error
         if not resource:
             models.db.session.rollback()
             return _scim_error(404, f'User {user_id} cannot be found')
@@ -2555,8 +2301,6 @@ def _replace_user_response(
 def _patch_user_response(
     user_id,
     data,
-    if_match=_IF_MATCH_FROM_REQUEST,
-    if_none_match=_IF_MATCH_FROM_REQUEST,
 ):
     error = _schema_error(data, SCIM_PATCH_SCHEMA)
     if error:
@@ -2567,14 +2311,6 @@ def _patch_user_response(
     try:
         models.lock_scim_graph()
         resource = _get_scim_for_update(user_id, 'User')
-        error = _if_match_error(resource, if_match)
-        if error:
-            models.db.session.rollback()
-            return error
-        error = _if_none_match_error(resource, if_none_match)
-        if error:
-            models.db.session.rollback()
-            return error
         if not resource:
             models.db.session.rollback()
             return _scim_error(404, f'User {user_id} cannot be found')
@@ -2605,8 +2341,6 @@ def _patch_user_response(
 
 def _delete_user_response(
     user_id,
-    if_match=_IF_MATCH_FROM_REQUEST,
-    if_none_match=_IF_MATCH_FROM_REQUEST,
 ):
     user_id, error = _resource_id(user_id, 'User')
     if error:
@@ -2614,14 +2348,6 @@ def _delete_user_response(
     try:
         models.lock_scim_graph()
         resource = _get_scim_for_update(user_id, 'User')
-        error = _if_match_error(resource, if_match)
-        if error:
-            models.db.session.rollback()
-            return error
-        error = _if_none_match_error(resource, if_none_match)
-        if error:
-            models.db.session.rollback()
-            return error
         if not resource:
             models.db.session.rollback()
             return _scim_error(404, f'User {user_id} cannot be found')
@@ -2681,432 +2407,3 @@ def delete_user(user_id):
     return _delete_user_response(user_id)
 
 
-def _resolve_bulk_ids(value, bulk_ids):
-    """Resolve Bulk references only in Group member reference slots."""
-    if not isinstance(value, dict):
-        return value
-    resolved = dict(value)
-    if 'members' in resolved:
-        members = resolved['members']
-        if isinstance(members, list):
-            resolved_members = []
-            for member in members:
-                if (
-                    isinstance(member, str)
-                    and member.startswith('bulkId:')
-                ):
-                    member = bulk_ids.get(member[7:], member)
-                elif isinstance(member, dict):
-                    member = dict(member)
-                    reference = member.get('value')
-                    if (
-                        isinstance(reference, str)
-                        and reference.startswith('bulkId:')
-                    ):
-                        member['value'] = bulk_ids.get(
-                            reference[7:],
-                            reference,
-                        )
-                resolved_members.append(member)
-            resolved['members'] = resolved_members
-    operations = resolved.get('Operations')
-    if isinstance(operations, list):
-        resolved_operations = []
-        for operation in operations:
-            if not isinstance(operation, dict):
-                resolved_operations.append(operation)
-                continue
-            operation = dict(operation)
-            path = operation.get('path')
-            if not path and isinstance(operation.get('value'), dict):
-                operation['value'] = _resolve_bulk_ids(
-                    operation['value'],
-                    bulk_ids,
-                )
-            elif isinstance(path, str):
-                core_path = _schema_path(path.strip(), SCIM_GROUP_SCHEMA)
-                if core_path.casefold() == 'members':
-                    wrapped = {
-                        'members': (
-                            operation.get('value')
-                            if isinstance(operation.get('value'), list)
-                            else [operation.get('value')]
-                        )
-                    }
-                    operation['value'] = _resolve_bulk_ids(
-                        wrapped,
-                        bulk_ids,
-                    )['members']
-            resolved_operations.append(operation)
-        resolved['Operations'] = resolved_operations
-    return resolved
-
-
-def _member_bulk_references(value):
-    references = set()
-    if not isinstance(value, dict):
-        return references
-    members = value.get('members')
-    if isinstance(members, list):
-        for member in members:
-            reference = (
-                member.get('value')
-                if isinstance(member, dict)
-                else member
-            )
-            if isinstance(reference, str) and reference.startswith('bulkId:'):
-                references.add(reference[7:])
-    operations = value.get('Operations')
-    if isinstance(operations, list):
-        for operation in operations:
-            if not isinstance(operation, dict):
-                continue
-            path = operation.get('path')
-            if not path and isinstance(operation.get('value'), dict):
-                references.update(
-                    _member_bulk_references(operation['value'])
-                )
-            elif isinstance(path, str):
-                core_path = _schema_path(path.strip(), SCIM_GROUP_SCHEMA)
-                if core_path.casefold() == 'members':
-                    item = operation.get('value')
-                    references.update(_member_bulk_references({
-                        'members': item if isinstance(item, list) else [item],
-                    }))
-    return references
-
-
-def _bulk_id_references(value):
-    return _member_bulk_references(value)
-
-
-def _path_bulk_reference(operation):
-    path = operation.get('path')
-    if not isinstance(path, str):
-        return set()
-    parts = path.lstrip('/').split('/', 1)
-    if len(parts) == 2 and parts[1].startswith('bulkId:'):
-        return {parts[1][7:]}
-    return set()
-
-
-def _operation_bulk_references(operation):
-    references = _member_bulk_references(operation.get('data'))
-    references.update(_path_bulk_reference(operation))
-    return references
-
-
-def _parse_bulk_path(path, bulk_ids):
-    if not isinstance(path, str) or not path:
-        return None, None, None, 'Bulk operations require method and path', 'invalidValue'
-    try:
-        parsed = urllib.parse.urlsplit(path)
-    except ValueError:
-        return None, None, None, f'Unsupported bulk path {path!r}', 'invalidPath'
-    if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
-        return None, None, None, f'Unsupported bulk path {path!r}', 'invalidPath'
-    normalized_path = parsed.path.lstrip('/')
-    parts = normalized_path.split('/')
-    if (
-        not normalized_path
-        or len(parts) > 2
-        or parts[0] not in ('Users', 'Groups')
-        or (len(parts) == 2 and not parts[1])
-    ):
-        return None, None, None, f'Unsupported bulk path {path!r}', 'invalidPath'
-    collection = parts[0]
-    resource_id = parts[1] if len(parts) == 2 else None
-    if resource_id is None:
-        return collection, None, None, None, None
-    if resource_id.startswith('bulkId:'):
-        resource_id = bulk_ids.get(resource_id[7:], resource_id)
-        if resource_id.startswith('bulkId:'):
-            return (
-                None,
-                None,
-                None,
-                'Bulk operation path references an unknown bulkId',
-                'invalidValue',
-            )
-    else:
-        if _INVALID_PERCENT_ESCAPE.search(resource_id):
-            return None, None, None, f'Unsupported bulk path {path!r}', 'invalidPath'
-        try:
-            resource_id = urllib.parse.unquote(resource_id, errors='strict')
-        except UnicodeDecodeError:
-            return None, None, None, f'Unsupported bulk path {path!r}', 'invalidPath'
-    if '/' in resource_id:
-        return None, None, None, f'Unsupported bulk path {path!r}', 'invalidPath'
-    return (
-        collection,
-        resource_id,
-        _resource_location(collection, resource_id),
-        None,
-        None,
-    )
-
-
-def _bulk_operation_location(operation, bulk_ids):
-    path = operation.get('path')
-    _, _, location, _, _ = _parse_bulk_path(path, bulk_ids)
-    return location
-
-
-def _bulk_error(operation, method, status, detail, scim_type, *, location=None):
-    item = {
-        'method': method,
-        'status': str(status),
-        'response': _response_payload(_scim_error(status, detail, scim_type)),
-    }
-    if operation.get('bulkId'):
-        item['bulkId'] = operation['bulkId']
-    if location:
-        item['location'] = location
-    models.db.session.rollback()
-    return item, None
-
-
-def _bulk_response(operation, bulk_ids):
-    method = _string_value(operation.get('method')).upper()
-    path = operation.get('path')
-    data = operation.get('data')
-    if data is None:
-        data = {}
-    version = operation.get('version')
-    if not method or not isinstance(path, str) or not path:
-        return _bulk_error(
-            operation,
-            method,
-            400,
-            'Bulk operations require method and path',
-            'invalidValue',
-        )
-    collection, resource_id, request_location, path_error, path_scim_type = (
-        _parse_bulk_path(path, bulk_ids)
-    )
-    if path_error:
-        return _bulk_error(
-            operation,
-            method,
-            400,
-            path_error,
-            path_scim_type,
-            location=request_location,
-        )
-    if not isinstance(data, dict):
-        return _bulk_error(
-            operation,
-            method,
-            400,
-            'Bulk operation data must be an object',
-            'invalidSyntax',
-            location=request_location,
-        )
-    data = _resolve_bulk_ids(data, bulk_ids)
-    if _bulk_id_references(data):
-        return _bulk_error(
-            operation,
-            method,
-            400,
-            'Bulk operation references an unknown bulkId',
-            'invalidValue',
-            location=request_location,
-        )
-
-    if collection == 'Users':
-        if method == 'POST' and resource_id is None:
-            response = _create_user_response(data)
-        elif method == 'PUT' and resource_id:
-            response = _replace_user_response(
-                resource_id,
-                data,
-                if_match=version,
-                if_none_match=None,
-            )
-        elif method == 'PATCH' and resource_id:
-            response = _patch_user_response(
-                resource_id,
-                data,
-                if_match=version,
-                if_none_match=None,
-            )
-        elif method == 'DELETE' and resource_id:
-            response = _delete_user_response(
-                resource_id,
-                if_match=version,
-                if_none_match=None,
-            )
-        else:
-            response = _scim_error(400, f'Unsupported bulk path {path!r}', 'invalidPath')
-    elif collection == 'Groups':
-        if method == 'POST' and resource_id is None:
-            response = _create_group_response(data)
-        elif method == 'PUT' and resource_id:
-            response = _replace_group_response(
-                resource_id,
-                data,
-                if_match=version,
-                if_none_match=None,
-            )
-        elif method == 'PATCH' and resource_id:
-            response = _patch_group_response(
-                resource_id,
-                data,
-                if_match=version,
-                if_none_match=None,
-            )
-        elif method == 'DELETE' and resource_id:
-            response = _delete_group_response(
-                resource_id,
-                if_match=version,
-                if_none_match=None,
-            )
-        else:
-            response = _scim_error(400, f'Unsupported bulk path {path!r}', 'invalidPath')
-    else:
-        response = _scim_error(400, f'Unsupported bulk path {path!r}', 'invalidPath')
-
-    if isinstance(response, tuple):
-        status = response[1]
-        payload = None
-        location = None
-        response_version = None
-    else:
-        status = response.status_code
-        payload = _response_payload(response)
-        location = payload.get('meta', {}).get('location') if isinstance(payload, dict) else None
-        response_version = response.headers.get('ETag')
-    location = location or request_location
-    item = {'method': method, 'status': str(status)}
-    if operation.get('bulkId'):
-        item['bulkId'] = operation['bulkId']
-    if location:
-        item['location'] = location
-    if response_version:
-        item['version'] = response_version
-    if payload is not None:
-        item['response'] = payload
-    resource_id = payload.get('id') if isinstance(payload, dict) else None
-    if int(status) >= 400:
-        models.db.session.rollback()
-    return item, resource_id
-
-
-@blueprint.route('/Bulk', methods=['POST'])
-def bulk():
-    if (
-        flask.request.content_length is not None
-        and flask.request.content_length > SCIM_MAX_BULK_PAYLOAD_SIZE
-    ):
-        return _scim_error(413, 'Bulk request exceeds maxPayloadSize')
-    if len(flask.request.get_data(cache=True)) > SCIM_MAX_BULK_PAYLOAD_SIZE:
-        return _scim_error(413, 'Bulk request exceeds maxPayloadSize')
-    data, error = _payload()
-    if error:
-        return error
-    error = _schema_error(data, SCIM_BULK_REQUEST_SCHEMA)
-    if error:
-        return error
-    operations = data['Operations'] if 'Operations' in data else data.get('operations')
-    if not isinstance(operations, list):
-        return _scim_error(400, 'Operations must be a list', 'invalidSyntax')
-    if not operations:
-        return _scim_error(400, 'Operations must not be empty', 'invalidValue')
-    if len(operations) > SCIM_MAX_BULK_OPERATIONS:
-        return _scim_error(413, 'Too many bulk operations', 'tooMany')
-    fail_on_errors = data.get('failOnErrors', len(operations))
-    if (
-        isinstance(fail_on_errors, bool)
-        or not isinstance(fail_on_errors, int)
-        or fail_on_errors < 0
-    ):
-        return _scim_error(400, 'failOnErrors must be a non-negative integer', 'invalidValue')
-    bulk_id_values = []
-    for operation in operations:
-        if not isinstance(operation, dict):
-            continue
-        bulk_id = operation.get('bulkId')
-        method_value = operation.get('method')
-        if not isinstance(method_value, str):
-            return _scim_error(400, 'Bulk operation method must be a string', 'invalidValue')
-        method = method_value.upper()
-        if method not in ('POST', 'PUT', 'PATCH', 'DELETE'):
-            return _scim_error(400, f'Unsupported bulk method {method!r}', 'invalidValue')
-        if method == 'POST' and (not isinstance(bulk_id, str) or not bulk_id):
-            return _scim_error(400, 'POST bulk operations require a non-empty bulkId', 'invalidValue')
-        if method != 'POST' and bulk_id is not None:
-            return _scim_error(400, 'bulkId is permitted only for POST operations', 'invalidValue')
-        if bulk_id is not None and (not isinstance(bulk_id, str) or not bulk_id):
-            return _scim_error(400, 'bulkId must be a non-empty string', 'invalidValue')
-        if bulk_id in bulk_id_values:
-            return _scim_error(400, f'Duplicate bulkId {bulk_id!r}', 'invalidValue')
-        if bulk_id is not None:
-            bulk_id_values.append(bulk_id)
-    responses = {}
-    errors = 0
-    bulk_ids = {}
-    declared_bulk_ids = set(bulk_id_values)
-    pending = list(enumerate(operations))
-    stopped = False
-    while pending and not stopped:
-        deferred = []
-        progressed = False
-        for index, operation in pending:
-            if not isinstance(operation, dict):
-                response = {
-                    'status': '400',
-                    'response': _response_payload(
-                        _scim_error(400, 'Bulk operations must be objects', 'invalidSyntax')
-                    ),
-                }
-                resource_id = None
-            else:
-                references = _operation_bulk_references(operation)
-                unknown = references - declared_bulk_ids
-                unresolved = references - bulk_ids.keys()
-                if unknown:
-                    response, resource_id = _bulk_error(
-                        operation,
-                        _string_value(operation.get('method')).upper(),
-                        400,
-                        f'Bulk operation references unknown bulkId {sorted(unknown)[0]!r}',
-                        'invalidValue',
-                        location=_bulk_operation_location(operation, bulk_ids),
-                    )
-                elif unresolved:
-                    deferred.append((index, operation))
-                    continue
-                else:
-                    response, resource_id = _bulk_response(operation, bulk_ids)
-            responses[index] = response
-            progressed = True
-            if isinstance(operation, dict) and operation.get('bulkId') and resource_id:
-                bulk_ids[operation['bulkId']] = resource_id
-            if int(response['status']) >= 400:
-                errors += 1
-            if fail_on_errors and errors >= fail_on_errors:
-                stopped = True
-                break
-        if stopped or not deferred:
-            break
-        if progressed:
-            pending = deferred
-            continue
-        for index, operation in deferred:
-            response, _ = _bulk_error(
-                operation,
-                _string_value(operation.get('method')).upper(),
-                409,
-                'Bulk operation has a circular or failed bulkId dependency',
-                None,
-                location=_bulk_operation_location(operation, bulk_ids),
-            )
-            responses[index] = response
-            errors += 1
-            if fail_on_errors and errors >= fail_on_errors:
-                break
-        break
-    return _scim_response({
-        'schemas': [SCIM_BULK_RESPONSE_SCHEMA],
-        'Operations': [responses[index] for index in sorted(responses)],
-    })

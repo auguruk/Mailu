@@ -94,7 +94,6 @@ Supported SCIM resources:
 * ``/ServiceProviderConfig``
 * ``/ResourceTypes``
 * ``/Schemas``
-* ``/Bulk`` for up to 100 operations in a request of at most 1 MiB
 * ``/Users`` for listing, creating, reading, replacing, patching, and deprovisioning users
 * ``/Groups`` for listing, creating, reading, replacing, patching, and deleting
   alias-backed groups
@@ -157,31 +156,23 @@ Mailu extension ``https://mailu.io/schemas/scim/2.0/Group``:
 * The materialized Alias destination list is limited to 1023 characters.
   Oversized Group mutations fail before changing the database.
 
-SCIM user and group responses include the current entity tag in both
-``meta.version`` and the HTTP ``ETag`` header. Clients can send that value in
-``If-Match`` on ``PUT``, ``PATCH``, and ``DELETE``. Mailu rejects stale values
-with ``412 Precondition Failed`` without applying the requested change.
-Conditional reads support ``If-Match`` and ``If-None-Match``; a matching
-``If-None-Match`` returns ``304 Not Modified``.
+SCIM Bulk requests and entity tags (``ETag``, ``If-Match``,
+``If-None-Match``) are not supported, and ``/ServiceProviderConfig`` says so;
+clients send one request per change.
 
 User ``POST`` and ``PUT`` bodies must contain exactly the User schema URI.
 Group ``POST`` and ``PUT`` bodies must contain exactly the core Group and
 required Mailu extension URIs. ``PATCH`` bodies contain exactly the PatchOp
-schema URI, and a Bulk request contains exactly the BulkRequest schema URI.
-Each Bulk operation's ``data`` object has the same schema requirement as the
-equivalent direct operation. Schema URI comparisons are case-insensitive;
-duplicates and unsupported extensions are rejected. ``bulkId`` references are
-substituted only in reference-valued fields such as ``members[].value`` and
-resource paths; raw extension destinations beginning with ``bulkId:`` remain
-literal. Circular dependency graphs are rejected rather than guessed.
+schema URI. Schema URI comparisons are case-insensitive; duplicates and
+unsupported extensions are rejected.
 
 User and Group endpoints support the mutually exclusive ``attributes`` and
 ``excludedAttributes`` projection parameters on every response that returns a
 resource. Comma-separated top-level and supported sub-attribute paths are
 accepted, including fully qualified Mailu Group extension paths. ``schemas``
 and ``id`` are always returned; Group ``displayName`` is also always returned,
-while ``password`` is never returned. Projection does not remove HTTP ``ETag``
-or ``Content-Location`` headers. Discovery endpoints ignore these query
+while ``password`` is never returned. Projection does not remove the
+``Content-Location`` header. Discovery endpoints ignore these query
 parameters as required by RFC 7644.
 
 List filtering is limited to ``userName eq "..."`` or

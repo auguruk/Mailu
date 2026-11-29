@@ -8,7 +8,6 @@ from mailu import models
 USER_SCHEMA = 'urn:ietf:params:scim:schemas:core:2.0:User'
 GROUP_SCHEMA = 'urn:ietf:params:scim:schemas:core:2.0:Group'
 PATCH_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:PatchOp'
-BULK_SCHEMA = 'urn:ietf:params:scim:api:messages:2.0:BulkRequest'
 GROUP_EXTENSION = 'https://mailu.io/schemas/scim/2.0/Group'
 UUID_PATTERN = re.compile(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-'
@@ -170,39 +169,6 @@ def test_user_create_rejects_malformed_username_without_mutation(
         assert models.ScimResource.query.count() == 0
 
 
-def test_bulk_user_create_rejects_malformed_username_without_mutation(
-    app,
-    client,
-):
-    with app.app_context():
-        create_domain()
-
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json={
-            'schemas': [BULK_SCHEMA],
-            'Operations': [{
-                'method': 'POST',
-                'path': '/Users',
-                'bulkId': 'invalid-user',
-                'data': {
-                    'schemas': [USER_SCHEMA],
-                    'userName': 'not-an-email',
-                },
-            }],
-        },
-        headers=auth_headers(app),
-    )
-
-    assert response.status_code == 200
-    operation = response.get_json()['Operations'][0]
-    assert operation['status'] == '400'
-    assert operation['response']['scimType'] == 'invalidValue'
-    with app.app_context():
-        assert models.User.query.count() == 0
-        assert models.ScimResource.query.count() == 0
-
-
 def test_user_create_accepts_valid_idna_domain(app, client):
     with app.app_context():
         create_domain('bücher.example')
@@ -337,47 +303,6 @@ def test_group_request_types_and_pathless_immutable_noop(app, client):
     assert patched.get_json()[GROUP_EXTENSION][
         'externalDestinations'
     ] == ['outside@example.net']
-
-
-@pytest.mark.parametrize(
-    'extra',
-    [
-        {'failOnErrors': 1.5},
-        {'operation_bulk_id': 'not-a-create'},
-    ],
-)
-def test_bulk_rejects_non_integer_limit_and_non_post_bulk_id(
-    app,
-    client,
-    extra,
-):
-    request = {
-        'schemas': [BULK_SCHEMA],
-        'Operations': [{
-            'method': 'PATCH',
-            'path': '/Users/missing',
-            'data': {
-                'schemas': [PATCH_SCHEMA],
-                'Operations': [{
-                    'op': 'replace',
-                    'path': 'active',
-                    'value': False,
-                }],
-            },
-        }],
-    }
-    if 'failOnErrors' in extra:
-        request['failOnErrors'] = extra['failOnErrors']
-    if 'operation_bulk_id' in extra:
-        request['Operations'][0]['bulkId'] = extra['operation_bulk_id']
-
-    response = client.post(
-        '/api/scim/v2/Bulk',
-        json=request,
-        headers=auth_headers(app),
-    )
-    assert response.status_code == 400
-    assert response.get_json()['scimType'] == 'invalidValue'
 
 
 def test_user_delete_tombstones_id_and_reserves_subject_address(app, client):

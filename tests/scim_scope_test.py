@@ -106,17 +106,6 @@ def test_existing_groups_outside_the_scope_are_hidden(app, client, scoped):
     assert models.db.session.get(models.Alias, 'outside-team@example.com') is not None
 
 
-def test_bulk_requests_respect_the_scope(app, client, scoped):
-    _, outside_id = scoped['outside']
-    rv = client.post('/api/scim/v2/Bulk', json={
-        'schemas': ['urn:ietf:params:scim:api:messages:2.0:BulkRequest'],
-        'Operations': [{'method': 'DELETE', 'path': f'/Users/{outside_id}'}],
-    }, headers=auth_headers(app))
-    assert rv.status_code == 200
-    assert rv.get_json()['Operations'][0]['status'] == '404'
-    assert models.User.get('mike@admin.example').enabled
-
-
 @pytest.mark.parametrize('settings,expected', [
     ({}, set()),                                                   # nothing configured: no access
     ({'OIDC_ENABLED': True, 'OIDC_REQUIRED_DOMAINS': {'sso.example'}}, {'sso.example'}),
