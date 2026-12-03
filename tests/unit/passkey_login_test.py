@@ -297,6 +297,28 @@ def test_user_edit_enrollment_link_is_copyable_not_clickable(client, user):
     assert b'href="https://mail.example/sso/account/setup/one-time-token"' not in response.data
 
 
+def test_user_edit_saves_changes(client, user):
+    admin = models.User(localpart='admin', domain=user.domain, global_admin=True)
+    admin.set_password('admin-password')
+    models.db.session.add(admin)
+    models.db.session.commit()
+    with client.session_transaction() as session:
+        session['_user_id'] = admin.email
+        session['_auth_generation'] = admin.auth_generation
+        session['_fresh'] = True
+
+    url = f'/admin/user/edit/{user.email}'
+    page = client.get(url)
+    token = re.search(rb'name="csrf_token"[^>]*value="([^"]+)"', page.data).group(1).decode()
+    response = client.post(url, data={
+        'csrf_token': token, 'localpart': user.localpart, 'quota_bytes': '0',
+        'enabled': 'y', 'comment': 'edited',
+    })
+
+    assert response.status_code == 302
+    assert models.db.session.get(models.User, user.email).comment == 'edited'
+
+
 def test_user_cannot_open_another_users_passkey_page(client, user):
     other = models.User(localpart='bob', domain=user.domain)
     other.set_password('other-password')
