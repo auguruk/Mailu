@@ -91,11 +91,6 @@ def user_edit(user_email):
     form.quota_bytes.validators = [
         wtforms.validators.NumberRange(min=0, max=max_quota_bytes)]
     if form.validate_on_submit():
-        if form.pw.data:
-            if msg := utils.isBadOrPwned(form):
-                flask.flash(msg, "error")
-                return flask.render_template('user/edit.html', form=form, user=user,
-                    domain=user.domain, max_quota_bytes=max_quota_bytes)
         previous_generation = user.auth_generation
         preserve_current = flask_login.current_user.email == user.email
         keep_passkey_enrollment_flag = (
@@ -106,8 +101,6 @@ def user_edit(user_email):
         form.populate_obj(user)
         if keep_passkey_enrollment_flag is not None:
             user.passkey_enroll_next_login = keep_passkey_enrollment_flag
-        if form.pw.data:
-            user.set_password(form.pw.data, keep_sessions=True)
         expected_generation = user.auth_generation
         uid = user.email
         models.db.session.commit()
