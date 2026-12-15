@@ -30,6 +30,7 @@ marshmallow-sqlalchemy
 passlib
 pg8000
 Pygments
+PyJWT
 PyMySQL
 python-gnupg
 PyYAML

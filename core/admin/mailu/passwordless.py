@@ -2,9 +2,9 @@
 
 The mailboxes in PASSWORDLESS_DOMAINS cannot use their password: not on the
 web sign-in form, for WebDAV, or for IMAP, POP3, SMTP and Sieve. Their web
-sessions must come from header authentication (PROXY_AUTH_*) or a passkey with
-user verification, and their app tokens and OAuth2 grants only work when such
-a session created them.
+sessions must come from header authentication (PROXY_AUTH_*), the OpenID
+Connect provider (OIDC_DISCOVERY_URL) or a passkey with user verification, and
+their app tokens and OAuth2 grants only work when such a session created them.
 
 Global administrators listed in PASSWORDLESS_BREAK_GLASS keep their password
 for web sign-in only, for when the identity provider is down. Every use of it
@@ -19,17 +19,22 @@ PASSWORD = 'password'
 PASSKEY = 'passkey'
 PASSKEY_UNVERIFIED = 'passkey-unverified'
 PROXY = 'proxy'
-PASSWORDLESS_METHODS = {PASSKEY, PROXY}
+OIDC = 'oidc'
+PASSWORDLESS_METHODS = {PASSKEY, PROXY, OIDC}
 
 
 def _setting(name):
     return {item.strip().lower() for item in flask.current_app.config[name].split(',') if item.strip()}
 
 
+def domain_required(domain_name):
+    domains = _setting('PASSWORDLESS_DOMAINS')
+    return '*' in domains or domain_name.lower() in domains
+
+
 def required(user):
     """ Whether the mailbox cannot use its password. """
-    domains = _setting('PASSWORDLESS_DOMAINS')
-    return '*' in domains or user.domain_name.lower() in domains
+    return domain_required(user.domain_name)
 
 
 def is_break_glass(user):

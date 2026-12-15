@@ -62,6 +62,7 @@ postfix-mta-sts-resolver==1.5.1
 pycares==5.2.1
 pycparser==3.12
 Pygments==2.21.0
+PyJWT==2.15.1
 PyMySQL==1.2.4
 pyparsing==3.3.3
 python-dateutil==4.0.0

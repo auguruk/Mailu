@@ -97,6 +97,8 @@ def login(target):
                 utils.limiter.rate_limit_user(username, client_ip, device_cookie, device_cookie_username, form.pw.data)
             else:
                 utils.limiter.rate_limit_ip(client_ip, username)
+            if app.config['OIDC_DISCOVERY_URL'] and passwordless.domain_required(username.rsplit('@', 1)[1]):
+                return flask.redirect(flask.url_for('.oidc_login', login_hint=username))
             if (failed_user and failed_user.enabled and failed_user.passkeys
                     and failed_user.check_password(form.pw.data)):
                 flask.current_app.logger.info(
@@ -157,9 +159,11 @@ def pw_change():
 @sso.route('/logout', methods=['GET'])
 @access.authenticated
 def logout():
+    from mailu.sso.views import oidc
+    provider_logout = oidc.logout_url(flask.session.get(oidc.ID_TOKEN_KEY))
     flask_login.logout_user()
     flask.session.destroy()
-    response = flask.redirect(app.config['PROXY_AUTH_LOGOUT_URL'] or flask.url_for('.login'))
+    response = flask.redirect(provider_logout or app.config['PROXY_AUTH_LOGOUT_URL'] or flask.url_for('.login'))
     return _clear_webmail_cookies(response)
 
 """

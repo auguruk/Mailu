@@ -1,0 +1,1 @@
+Add sign-in through an OpenID Connect provider such as authentik or Keycloak for the mailboxes in PASSWORDLESS_DOMAINS, with OIDC_DISCOVERY_URL, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET. The ID token must prove a second factor by default.

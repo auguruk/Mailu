@@ -576,10 +576,10 @@ Passwordless domains
 everywhere: on the sign-in form, for WebDAV, and for IMAP, POP3, SMTP and
 Sieve. Only the primary domain of a mailbox counts, not alternative domains.
 
-* Web sessions must come from header authentication or from a passkey with
-  user verification. Existing password sessions end, including their webmail
-  logins. Users add their own passkeys after signing in without a password:
-  administrators and setup links cannot add one for them.
+* Web sessions must come from header authentication, OpenID Connect (below)
+  or a passkey with user verification. Existing password sessions end,
+  including their webmail logins. Users add their own passkeys after signing in
+  without a password: administrators and setup links cannot add one for them.
 * Mail apps use OAuth2, or authentication tokens created after signing in.
   Tokens and OAuth2 grants created by a password session stop working,
   including all those from before this setting existed, and the API cannot
@@ -597,8 +597,36 @@ identity provider is down. It still does not work for mail, WebDAV, webmail,
 or for tokens and OAuth2 grants. Every use is logged as a warning. Addresses
 that are not global administrators are ignored.
 
-Set up header authentication, or have users add a passkey, before turning this
-on: otherwise these mailboxes cannot sign in.
+Set up header authentication or OpenID Connect, or have users add a passkey,
+before turning this on: otherwise these mailboxes cannot sign in.
+
+Single sign-on with OpenID Connect
+``````````````````````````````````
+
+Mailu can send the mailboxes in ``PASSWORDLESS_DOMAINS`` to an OpenID Connect
+provider, such as authentik or Keycloak, to sign in. It uses the authorization
+code flow with PKCE. Register Mailu at the provider as a confidential client
+with the redirect URI ``https://<HOSTNAME>/sso/oidc/callback``, and set:
+
+* ``OIDC_DISCOVERY_URL`` - the provider's
+  ``.well-known/openid-configuration`` URL. OpenID Connect is off while it is
+  empty.
+* ``OIDC_CLIENT_ID`` and ``OIDC_CLIENT_SECRET`` - the client's credentials.
+* ``OIDC_SCOPES`` (default: ``openid email profile``).
+* ``OIDC_JWT_ALGORITHMS`` (default: ``EdDSA,ES256,RS256``) - the algorithms
+  that may sign ID tokens. Symmetric algorithms such as ``HS256`` are refused.
+* ``OIDC_REQUIRED_AMR`` (default: ``mfa``) - the ID token's ``amr`` claim must
+  contain one of these, so that the provider proves a second factor. Clear it
+  to accept any sign-in at the provider.
+* ``OIDC_REQUIRED_ACR`` (default: unset) - if set, the ID token's ``acr``
+  claim must be one of these.
+
+The provider signs in an existing, enabled mailbox in ``PASSWORDLESS_DOMAINS``
+whose address is the verified ``email`` claim, from the ID token or UserInfo.
+It cannot create mailboxes. The sign-in page gets a *Sign in with single
+sign-on* button, and a password attempt for one of these mailboxes goes to the
+provider. Signing out of Mailu also signs out at the provider, if it has an
+``end_session_endpoint``.
 
 OAuth2 authentication for native mail clients
 ----------------------------------------------

@@ -16,6 +16,7 @@
   <div class="d-grid gap-3 mt-4">
     {% if not config['PASSKEY_REQUIRED'] %}{{ form.submit(class_="btn btn-primary") }}{% endif %}
     {% block extra_login_options %}{% endblock %}
+    {% if config['OIDC_DISCOVERY_URL'] %}<a class="btn btn-outline-primary" href="{{ url_for('sso.oidc_login') }}">{{ _('Sign in with single sign-on') }}</a>{% endif %}
   </div>
 </form>
 {% endblock %}
