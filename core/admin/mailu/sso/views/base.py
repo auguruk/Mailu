@@ -256,10 +256,13 @@ def logout():
     # End the identity provider's session too, or the next sign-in would
     # pass through it without asking for credentials or MFA.
     provider_logout = oidc.logout_url(flask.session, flask.url_for('.login', _external=True))
+    return sign_out(provider_logout or app.config['PROXY_AUTH_LOGOUT_URL'] or flask.url_for('.login'))
+
+def sign_out(destination):
+    """End the Mailu session and its webmail session, then go to destination."""
     flask_login.logout_user()
     flask.session.destroy()
-    response = flask.redirect(provider_logout or app.config['PROXY_AUTH_LOGOUT_URL'] or flask.url_for('.login'))
-    return _clear_webmail_cookies(response)
+    return _clear_webmail_cookies(flask.redirect(destination))
 
 """
 Drop any webmail session left over from a previous login: its credentials
