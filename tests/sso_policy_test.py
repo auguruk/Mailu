@@ -481,6 +481,15 @@ def test_sso_addresses_continue_at_the_identity_provider(app, client, required):
     assert parse_qs(authorize.query)['login_hint'] == [required.email]
 
 
+def test_switching_mail_app_accounts_asks_the_provider_to_sign_in_again(app, client, required):
+    with client.session_transaction() as session:
+        session['oidc_prompt_login'] = True
+    authorize = urlparse(client.get('/sso/oidc/login').headers['Location'])
+    assert parse_qs(authorize.query)['prompt'] == ['login']
+    authorize = urlparse(client.get('/sso/oidc/login').headers['Location'])
+    assert 'prompt' not in parse_qs(authorize.query)
+
+
 def test_other_addresses_continue_with_a_password(app, client, required):
     other = models.Domain(name='other.example')
     user = models.User(localpart='bob', domain=other)

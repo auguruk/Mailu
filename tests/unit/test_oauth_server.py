@@ -293,13 +293,21 @@ def test_oauth_authorization_refuses_a_login_hint_for_another_mailbox(app, clien
     response = client.get('/admin/oauth2/authorize', query_string={**authorization, 'login_hint': 'Other@example.org'})
     assert response.status_code == 200
     assert b'other@example.org' in response.data
-    assert b'/sso/logout' in response.data
     assert b'Allow access' not in response.data
     with client.session_transaction() as session:
         assert not session.get('oauth2_authorization_requests')
+    token = csrf_token(response)
 
     response = client.get('/admin/oauth2/authorize', query_string={**authorization, 'login_hint': 'OAuth@example.org'})
     assert b'Allow access' in response.data
+
+    assert client.post('/admin/oauth2/switch', data={'csrf_token': token, 'next': '/admin/user/settings'}).status_code == 400
+    response = client.post('/admin/oauth2/switch', data={'csrf_token': token, 'next': '/admin/oauth2/authorize?login_hint=other%40example.org'})
+    assert urlsplit(response.headers['Location']).path == '/sso/login'
+    with client.session_transaction() as session:
+        assert '_user_id' not in session
+        assert session['oidc_prompt_login'] is True
+        assert session['signin_destination']['path'] == '/admin/oauth2/authorize?login_hint=other%40example.org'
 
 
 def test_mailu_publishes_authorization_server_metadata(app, client):

@@ -61,6 +61,11 @@ class AuthorizationForm(flask_wtf.FlaskForm):
     deny = SubmitField(_('Cancel'))
 
 
+class SwitchAccountForm(flask_wtf.FlaskForm):
+    next = HiddenField()
+    submit = SubmitField(_('Sign out and continue'))
+
+
 def issuer():
     scheme = 'http' if app.config['TLS_FLAVOR'] == 'notls' else 'https'
     try:
@@ -288,7 +293,8 @@ def authorize():
         # A token for another mailbox would fail the mail login's username check.
         login_hint = flask.request.args.get('login_hint', '').strip().lower()
         if utils.is_valid_email(login_hint) and login_hint != flask_login.current_user.email:
-            return flask.render_template('oauth2/account_mismatch.html', login_hint=login_hint)
+            form = SwitchAccountForm(next=flask.request.full_path)
+            return flask.render_template('oauth2/account_mismatch.html', form=form, login_hint=login_hint)
         request_id = secrets.token_urlsafe(16)
         pending[request_id] = {
             **request_data,
@@ -389,6 +395,22 @@ def authorize():
     return flask.render_template(
         'oauth2/authorize.html', form=form, scope_tooltips=SCOPE_TOOLTIPS,
     )
+
+
+@oauth2.route('/switch', methods=['POST'])
+def switch_account():
+    """Sign out, then resume the mail app's authorization request at sign-in."""
+    form = SwitchAccountForm()
+    target = signin.local_destination(form.next.data)
+    if not form.validate_on_submit() or not target or urlsplit(target).path != urlsplit(auth_url()).path:
+        flask.abort(400)
+    flask_login.logout_user()
+    flask.session.clear()
+    flask.session.regenerate()
+    signin.remember(target)
+    # The identity provider would otherwise sign the same account in again.
+    flask.session['oidc_prompt_login'] = True
+    return flask.redirect(flask.url_for('sso.login'))
 
 
 def _issue_tokens(user_email, client_id, scope, grant=None, auth_method=None):

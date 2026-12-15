@@ -149,6 +149,8 @@ def authorize_url(login_hint=None):
     if login_hint:
         # Lets the provider prefill or skip its username step.
         query['login_hint'] = login_hint
+    if flask.session.pop('oidc_prompt_login', False):
+        query['prompt'] = 'login'
     return f'{config["authorization_endpoint"]}?{urlencode(query)}'
 
 
