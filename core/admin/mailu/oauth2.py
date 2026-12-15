@@ -24,7 +24,7 @@ from sqlalchemy.exc import IntegrityError
 from wtforms import HiddenField, SelectMultipleField, SubmitField
 from wtforms.widgets import CheckboxInput
 
-from mailu import models, signin, sso_policy
+from mailu import models, signin, sso_policy, utils
 
 
 CLIENT_ID = 'mailu'
@@ -285,6 +285,10 @@ def authorize():
         request_data, error = _validate_authorization_request(flask.request.args)
         if error:
             return error
+        # A token for another mailbox would fail the mail login's username check.
+        login_hint = flask.request.args.get('login_hint', '').strip().lower()
+        if utils.is_valid_email(login_hint) and login_hint != flask_login.current_user.email:
+            return flask.render_template('oauth2/account_mismatch.html', login_hint=login_hint)
         request_id = secrets.token_urlsafe(16)
         pending[request_id] = {
             **request_data,
